@@ -65,6 +65,7 @@ private:
     void stopSequence();
     bool emitNote(uint8_t channel, uint8_t note, uint8_t velocity);
     void selectPreset(int);
+    void submitSpeech();
     static bool sequenceOutput(void*, uint8_t, uint8_t, uint8_t);
 };
 } // namespace fm1
