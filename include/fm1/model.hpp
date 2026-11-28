@@ -2,8 +2,10 @@
 #include "fm1/profile.hpp"
 #include "fm1/performance.hpp"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 namespace fm1 {
+constexpr std::size_t kUiSpeechTextMax = 384;
 enum class Page : uint8_t { Play, Mix, XY, Link, Sequence, Presets, Profiles };
 enum class ValueOrigin : uint8_t { Unknown, Pending, Sent, Device, Demo, Native };
 enum class TransportKind : uint8_t { Demo, Ble, Wifi, Native };
@@ -56,6 +58,10 @@ struct UiModel {
     uint8_t meterCount = 0;
     std::array<uint8_t, 6> telemetryMeters{};
     bool telemetryAvailable = false;
+    bool speechSupported = false;
+    uint8_t speechMode = 0;
+    uint16_t speechLength = 0;
+    char speechText[kUiSpeechTextMax + 1]{};
     ValueOrigin telemetryOrigin = ValueOrigin::Unknown;
     const char* capabilityLabel = "Basic MIDI";
     const char* sourceLabel = "Demo values";
@@ -75,7 +81,8 @@ enum class ActionType : uint8_t {
     SetStepNote, SetStepVelocity, SetStepGate,
     SequenceLengthDelta, SequenceTempoDelta,
     ToggleFullscreen, NextTheme, SelectPreset, PresetDelta,
-    NoteDelta, VelocityDelta, ToggleXYGate, SelectProfile, ProfileMenuDelta
+    NoteDelta, VelocityDelta, ToggleXYGate, SelectProfile, ProfileMenuDelta,
+    SpeechKey, SpeechBackspace, SpeechClear, SpeechToggleMode, SpeechSubmit
 };
 struct UiAction { ActionType type; int16_t a = 0; int16_t b = 0; };
 } // namespace fm1
