@@ -37,6 +37,8 @@ full-frame renderer are compared byte for byte in `strip_renderer_test`.
 | `xenoresonator-native` | CY1 endpoint around actual VIBEWARE Xenoresonator | Excitation, damping, coupling, four materials/presets, notes, six modal-state peaks and PCM peak | Native host execution; separate target integration must carry its own emulator/hardware receipt |
 
 | `grimoire-native` | CY1 endpoint around actual Orbit Gate core | Pitch/material XY, three presets, two envelope/energy peaks, PCM and labelled local orbit model | Native host execution only; no FM-1 CY1 endpoint or physical proof |
+| `voxform-native` | VIBEWARE TTS-002 CY1 endpoint, source `fa98e104325ffb140e8a896c53fe45aa2799d61f` | Touch text/phoneme entry, four phrase banks, vowel-space/articulation/rate/whisper/tilt, note triggering, panic and applied state | Software contract/target evidence only; no physical FM-1 or CYD timing claim |
+| `glossolalia-native` | VIBEWARE TTS-002 CY1 endpoint, source `fa98e104325ffb140e8a896c53fe45aa2799d61f` | Generative/text/phonetic modes, syllables, complexity, mutation, density, BPM, scale, seed, phonetic inventory, panic and applied state | Software contract/target evidence only; no physical FM-1 or CYD timing claim |
 
 | Chronomorph native editor | Local bounded adapter in the shared simulator | Three full 16-bit patterns, lane lengths, clocks, tempo/warp/variation, scenes, start/stop/reset | Native host only; no CY1, MIDI or FM-1 pattern transport claimed |
 
@@ -87,7 +89,9 @@ legacy profiles. Every byte between F0/F7 is seven-bit data.
 | Final | `F7` |
 
 Operations are Discover=1, Identity=2, GetState=3, State=4, SetParameter=5,
-SetPreset=6, Note=7, Panic=8 and Error=9. Framing overhead is 15 bytes. Identity
+SetPreset=6, Note=7, Panic=8, Error=9, TextChunk=10 and TextCommit=11. The speech
+operations are advertised only by profiles with the Text capability; legacy and
+non-speech enhanced profiles reject them. Framing overhead is 15 bytes. Identity
 payload is six bytes: instrument, profile major/minor, two capability bytes and
 source class. State payload is 23 bytes: two-byte valid mask, eight normalized
 values, preset, note, gate/playing flags, meter count, six meters, separate PCM
@@ -105,12 +109,10 @@ byte-level interoperability tests.
 | 20 | Actual PCM output peak |
 | 21..22 | State revision, low seven bits first |
 
-Instrument IDs 1, 2 and 3 identify ZaaggenZ, Xenoresonator and Grimoire respectively. Source classes are
+Instrument IDs 1, 2, 3, 4 and 5 identify ZaaggenZ, Xenoresonator, Grimoire, VOXFORM and GLOSSOLALIA respectively. Source classes are
 NativeEngine=1, EmulatedFirmware=2 and PhysicalDevice=3. A source declaration
 does not prove the environment; qualification evidence establishes that.
-Capability bits are notes, parameters, presets, XY, telemetry, transport and
-pattern. The current native engines advertise the first five, not transport or
-remote pattern state. Their sequencer belongs to CYDaux.
+Capability bits are notes, parameters, presets, XY, telemetry, transport, pattern and Text. The speech profiles advertise Text in addition to the first five; the existing native engines do not acquire that capability. Their sequencer belongs to CYDaux.
 
 The controller issues one outstanding read at a time. Read timeout is 1,000 ms
 from actual transport acceptance, state freshness is 1,500 ms, and polling is
@@ -145,6 +147,14 @@ reports ready-to-unavailable status. Legacy profile waiting/status behaviour
 is unchanged. These are software lifecycle guards, not a guarantee of note
 release after physical cable removal; the instrument-side receive lease
 remains necessary.
+
+For speech profiles, TextChunk carries mode, 14-bit offset, byte count and 1..43
+printable ASCII bytes; TextCommit carries mode and the 14-bit total length. The
+editor is bounded to 384 bytes. The controller computes the complete set of
+chunks plus commit before enqueueing any of them and refuses local submission if
+the entire transaction will not fit. Endpoint error 7 means QueueFull: the
+command was not applied, the session remains valid, and the UI reports pressure
+instead of pretending the phrase changed.
 
 The 40-message controller queue coalesces only the trailing uninterrupted run of
 parameter mutations. It preserves the admitted packet's sequence, so discarded
@@ -206,5 +216,6 @@ an endpoint that the instrument firmware lacks.
 | Ecophon | Parameter pages, six source-labeled state channels, intervention XY | Agent/resource telemetry and actual ecological control semantics |
 | Grimoire | Fullscreen gated XY, palettes, presets and compact state view | Actual rites/gestures/telemetry mapping and downstream endpoint |
 | FM-1-MHAC | Versioned state, typed discrete controls and modular pages | Grammar/dialogue semantic adapter and a verified firmware route |
+| VOXFORM/GLOSSOLALIA | Bounded text/phoneme editor, expressive XY/parameter surfaces, CY1 applied-state lifecycle and emergency inhibition | Physical FM-1/CYD acceptance and any later richer text keyboard or phrase-library persistence |
 
 These rows are reusable interface patterns, not completed additional instruments.

@@ -47,7 +47,7 @@ const CompanionProfile kProfiles[] = {
        {"whisper", "Whisper", ParameterKind::Continuous, 0, 254, 0, 19, "", nullptr, 0, true},
        {"tilt", "Spectral tilt", ParameterKind::Continuous, 0, 254, 170, 20, "", nullptr, 0, true},
        unused(), unused(), unused()}},
-     0x1f, kVoxPresets, 4, 36, 84, "7256d1c27d5d6b9778b4ff8f9a41a3773f48f32c", false},
+     0x1f, kVoxPresets, 4, 36, 84, "fa98e104325ffb140e8a896c53fe45aa2799d61f", false},
     {CompanionInstrument::Glossolalia, "glossolalia-native", "1.0", 1, 0, kSpeechCapabilities,
      {{{"syllables", "Syllables", ParameterKind::Continuous, 1, 32, 13, 16, "", nullptr, 0, true},
        {"complexity", "Complexity", ParameterKind::Continuous, 0, 254, 160, 17, "", nullptr, 0, true},
@@ -57,7 +57,7 @@ const CompanionProfile kProfiles[] = {
        {"scale", "Pitch scale", ParameterKind::Enumeration, 0, 3, 0, 21, "", kPitchScales, 4, true},
        {"seed", "Seed", ParameterKind::Continuous, 0, 127, 17, 22, "", nullptr, 0, true},
        {"inventory", "Inventory", ParameterKind::Enumeration, 0, 3, 0, 23, "", kPhoneticInventories, 4, true}}},
-     0xff, kGlossModes, 3, 36, 84, "7256d1c27d5d6b9778b4ff8f9a41a3773f48f32c", false},
+     0xff, kGlossModes, 3, 36, 84, "fa98e104325ffb140e8a896c53fe45aa2799d61f", false},
 };
 bool textValid(const char* s, std::size_t maximum, bool allowEmpty = false) {
     if (!s || (!allowEmpty && !s[0])) return false;
