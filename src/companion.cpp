@@ -15,6 +15,7 @@ const char* const kMaterials[] = {"Ceramic", "Woodglass", "Alien metal", "Membra
 const char* const kVoxPresets[] = {"Machine Voice", "Formant Instrument", "Artificial Language", "Cyber Sand"};
 const char* const kGlossModes[] = {"Generate", "Text Derived", "Phonetic"};
 const char* const kPitchScales[] = {"Open Fifths", "Minor", "Whole Tone", "Chromatic"};
+const char* const kPhoneticInventories[] = {"Balanced", "Sonorant", "Fricative", "Plosive"};
 constexpr CompanionParameter continuous(const char* id, const char* label, uint8_t cc, int16_t initial) {
     return {id, label, ParameterKind::Continuous, 0, 127, initial, cc, "", nullptr, 0, true};
 }
@@ -55,7 +56,7 @@ const CompanionProfile kProfiles[] = {
        {"bpm", "Quantise BPM", ParameterKind::Continuous, 40, 240, 120, 20, "BPM", nullptr, 0, true},
        {"scale", "Pitch scale", ParameterKind::Enumeration, 0, 3, 0, 21, "", kPitchScales, 4, true},
        {"seed", "Seed", ParameterKind::Continuous, 0, 127, 17, 22, "", nullptr, 0, true},
-       {"morph", "Vowel space", ParameterKind::Continuous, 0, 254, 128, 23, "", nullptr, 0, true}}},
+       {"inventory", "Inventory", ParameterKind::Enumeration, 0, 3, 0, 23, "", kPhoneticInventories, 4, true}}},
      0xff, kGlossModes, 3, 36, 84, "7256d1c27d5d6b9778b4ff8f9a41a3773f48f32c", false},
 };
 bool textValid(const char* s, std::size_t maximum, bool allowEmpty = false) {
