@@ -144,6 +144,10 @@ void Controller::selectProfile(std::size_t index) {
     if (wasLinked) {
         model_.connection=ConnectionState::Offline;
         platformAction_={ActionType::Disconnect}; platformPending_=true;
+    } else if (model_.connection==ConnectionState::Failed) {
+        // Failure belongs to the old profile, not the next selected endpoint.
+        model_.connection=ConnectionState::Offline;
+        model_.mockPeer=false;
     }
     resetValues(); rebuild();
     if (model_.transport==TransportKind::Demo) setNotice("Demo: no instrument needed");
