@@ -83,8 +83,9 @@ class Simulator {
           controller_.dispatch({fm1::ActionType::Disconnect});settle();
           chrono_.disconnect();chronoPanel_.cancel();eco_.disconnect();ecoPanel_.cancel();sampleClock_=false;sampleRemainder_=0;
           chronoMode_=newChrono;ecoMode_=newEco;chronoPeak_=0;chronoRms_=0;chronoFrames_=0;++chronoGeneration_;++chronoRevision_;
-          if(chronoMode_)chrono_.reset(1,0);
-          if(ecoMode_)eco_.reset(1,0);
+          // Both adapters initialize their first scene in their constructors.
+          // Switching editors retires playback/gestures, not authored local state.
+          // A scene/preset or Reset is the explicit destructive operation.
         }
       }else if((chronoMode_||ecoMode_) && name!="down"&&name!="move"&&name!="up"&&name!="tap"&&name!="cancel"&&name!="tick"&&name!="state"&&name!="frame"&&name!="audio"&&name!="audio-clock"&&name!="panic"&&name!="disconnect"){
         throw std::runtime_error("Leave native editor before using another profile");

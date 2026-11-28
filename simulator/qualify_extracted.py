@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 import zipfile
 
 from package_contract import require_audio_rates, require_frame
-from picker_witness import picker_witness
+from picker_witness import picker_witness, editor_resume_witness
 
 
 def verify_hashes(directory: Path) -> dict:
@@ -206,6 +206,7 @@ def evaluate(directory: Path, standalone: bool = False) -> dict:
             "source_revision":state["audio"]["sourceRevision"],"full_width_xy":True,
             "touch_to_sound":True,"panic_silence":True,"native_only":True})
         receipt["direct_picker"]=picker_witness(get, post, control, tap)
+        receipt["native_editor_resume"]=editor_resume_witness(get, post, control, tap)
         receipt["result"]="PASS"
         return receipt
     finally:
