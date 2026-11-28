@@ -64,6 +64,7 @@ void Controller::rebuild() {
     model_.noteMaximum=companion?companion->noteMaximum:127;
     model_.notesSupported=active() && (!companion || companionAllows(CompanionNotes));
     model_.sequenceSupported=companion && model_.notesSupported;
+    model_.speechSupported=companion && (companion->capabilities & CompanionText);
     model_.sequence=sequencer_.view();
     model_.presetCount=companion?companion->presetCount:0;
     model_.presetIndex=std::min<uint8_t>(model_.program,model_.presetCount?model_.presetCount-1:0);
@@ -139,6 +140,13 @@ void Controller::selectProfile(std::size_t index) {
         for (std::size_t i=0;i<kPerformanceSteps;++i)
             sequencer_.setNote(static_cast<int>(i),std::max(int(companion->noteMinimum),
                 std::min(int(companion->noteMaximum),int(sequencer_.view().steps[i].note))));
+    }
+    model_.speechMode=0;model_.speechLength=0;model_.speechText[0]=0;
+    if (const auto* speech=companionProfile(); speech && (speech->capabilities&CompanionText)) {
+        const char* initial=speech->instrument==CompanionInstrument::Voxform?
+            "HELLO MACHINE VOICE":"HELLO ARTIFICIAL LANGUAGE";
+        std::snprintf(model_.speechText,sizeof(model_.speechText),"%s",initial);
+        model_.speechLength=static_cast<uint16_t>(std::strlen(model_.speechText));
     }
     if (!companionProfile() && (model_.page==Page::Sequence || model_.page==Page::Presets)) model_.page=Page::Play;
     if (wasLinked) {
@@ -334,6 +342,41 @@ void Controller::selectPreset(int preset) {
         setNotice("Preview preset name only; connect for actual sound");
     } else if (count_<kQueueSize && enqueue(companion_.setPreset(static_cast<uint8_t>(preset))))
         setNotice("Preset requested; waiting for endpoint state");
+}
+void Controller::submitSpeech() {
+    const auto* profile=companionProfile();
+    if (!profile || !(profile->capabilities&CompanionText) || !model_.speechLength) {
+        setNotice("Enter text or phonemes before sending"); return;
+    }
+    if (model_.transport==TransportKind::Demo) {
+        setNotice("Speech text staged locally; connect an endpoint to render it"); return;
+    }
+    if (!active() || !companionAllows(CompanionText)) {
+        setNotice("Matching speech endpoint is not ready"); return;
+    }
+    stopSequence(); releaseNote();
+    constexpr std::size_t kMaxMessages=(kUiSpeechTextMax+kCompanionTextChunk-1)/kCompanionTextChunk+1;
+    const std::size_t chunks=(model_.speechLength+kCompanionTextChunk-1)/kCompanionTextChunk;
+    const std::size_t needed=chunks+1;
+    if (needed>kMaxMessages || count_+needed>kQueueSize) {
+        setNotice("CYDaux queue busy; speech text was not submitted"); return;
+    }
+    std::array<MidiMessage,kMaxMessages> messages{};
+    std::size_t produced=0,offset=0;
+    while(offset<model_.speechLength) {
+        const auto count=static_cast<uint8_t>(std::min<std::size_t>(kCompanionTextChunk,model_.speechLength-offset));
+        auto message=companion_.textChunk(model_.speechMode,static_cast<uint16_t>(offset),model_.speechText+offset,count);
+        if(!message.size){setNotice("Speech text failed local validation");return;}
+        messages[produced++]=message;offset+=count;
+    }
+    auto commit=companion_.textCommit(model_.speechMode,model_.speechLength);
+    if(!commit.size){setNotice("Speech commit failed local validation");return;}
+    messages[produced++]=commit;
+    for(std::size_t i=0;i<produced;++i) if(!enqueue(messages[i])) {
+        setNotice("Speech transport queue changed; retry after state settles");return;
+    }
+    setNotice(model_.speechMode?"Phonetic plan submitted; waiting for applied state":
+                                "Text plan submitted; waiting for applied state");
 }
 void Controller::dispatch(UiAction a) {
     const auto& p=profileAt(model_.profileIndex);
@@ -533,6 +576,32 @@ void Controller::dispatch(UiAction a) {
                 std::min(int(model_.noteMaximum),model_.note+a.a))); break;
         case ActionType::VelocityDelta: model_.velocity=std::max(1,clamp7(model_.velocity+a.a)); break;
         case ActionType::ToggleXYGate: releaseNote(); model_.xyTouchGate=!model_.xyTouchGate; break;
+        case ActionType::SpeechKey:
+            if (model_.speechSupported && model_.speechLength<kUiSpeechTextMax) {
+                const char ch=static_cast<char>(a.a);
+                const bool letter=ch>='A'&&ch<='Z';
+                const bool phoneticDigit=model_.speechMode==1 && ch>='0'&&ch<='2';
+                if(letter||ch==' '||phoneticDigit) {
+                    model_.speechText[model_.speechLength++]=ch;
+                    model_.speechText[model_.speechLength]=0;
+                }
+            }
+            break;
+        case ActionType::SpeechBackspace:
+            if(model_.speechSupported&&model_.speechLength)model_.speechText[--model_.speechLength]=0;
+            break;
+        case ActionType::SpeechClear:
+            if(model_.speechSupported){model_.speechLength=0;model_.speechText[0]=0;}
+            break;
+        case ActionType::SpeechToggleMode:
+            if(model_.speechSupported){
+                model_.speechMode^=1u;model_.speechLength=0;model_.speechText[0]=0;
+                ++model_.interactionEpoch;
+                setNotice(model_.speechMode?"Phoneme editor: use symbols plus stress 0/1/2":
+                                             "Text editor: enter bounded ASCII words");
+            }
+            break;
+        case ActionType::SpeechSubmit: if(model_.speechSupported)submitSpeech(); break;
     }
     rebuild();
 }
@@ -621,6 +690,11 @@ void Controller::receive(const uint8_t* data,std::size_t size) {
     const auto& p=profileAt(model_.profileIndex);
     if (companionProfile()) {
         const bool wasReady=companion_.ready();
+        CompanionPacket response;
+        const bool queueFull=decodeCompanion(data,size,response) &&
+            response.session==companion_.session() && response.sequence==companion_.sequence() &&
+            response.op==CompanionOp::Error && response.size==1 &&
+            response.payload[0]==static_cast<uint8_t>(CompanionError::QueueFull);
         if (companion_.receive(data,size,now_)) {
             if (!wasReady && companion_.ready()) {
                 setNotice("Endpoint matched: controls and state ready");
@@ -628,6 +702,7 @@ void Controller::receive(const uint8_t* data,std::size_t size) {
                 if (request.size && !enqueue(request)) companion_.cancelPending();
             } else applyCompanionState();
         }
+        if(queueFull&&companion_.ready())setNotice("Endpoint speech queue full; command was not applied");
         if (wasReady && !companion_.ready()) {
             // The peer has retired our session/version. Never retain its
             // queued attack, local loop or apparent value confirmation.
