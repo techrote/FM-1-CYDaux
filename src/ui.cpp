@@ -171,6 +171,13 @@ Rect extendedTabRect(int i) { const int x=i*320/6;return {x,206,(i+1)*320/6-x,34
 Rect extendedModeRect(int i) { return {8+i*78,60,70,31}; }
 Rect stepRect(int i) { return {8+(i%8)*38,60+(i/8)*31,36,27}; }
 Rect presetRect(int i) { return {8+(i%2)*156,60+(i/2)*34,148,30}; }
+Rect speechKeyRect(int row,int column) {
+  const int x=row==1?20+column*31:5+column*31;
+  return {x,88+row*25,29,22};
+}
+constexpr Rect kSpeechMode{5,165,54,30}, kSpeechSpace{63,165,90,30},
+               kSpeechBack{157,165,48,30}, kSpeechClear{209,165,48,30},
+               kSpeechSend{261,165,54,30};
 constexpr Page extendedPages[6]={Page::Play,Page::Mix,Page::XY,Page::Sequence,Page::Presets,Page::Link};
 int clampMidi(int value) { return std::max(0,std::min(127,value)); }
 int visibleStatePeak(int value) {
@@ -352,7 +359,40 @@ void drawControls(Canvas& canvas,const UiModel& model) {
   drawText(canvas,10,198,model.companionEnabled?"DRAG TIMBRE / XY: TOUCH TO PLAY / SEQ: LOOP":
            "DRAG VALUES    HOLD NOTE TO AUDITION",theme::muted,1,50);
 }
+void drawSpeech(Canvas& canvas,const UiModel& model) {
+  drawPanel(canvas,{8,60,304,24},theme::panel);
+  char line[49]={};
+  const std::size_t visible=std::min<std::size_t>(96,model.speechLength);
+  const std::size_t start=model.speechLength-visible;
+  const std::size_t first=std::min<std::size_t>(48,visible);
+  if(first)std::memcpy(line,model.speechText+start,first);
+  drawText(canvas,12,64,line,model.speechLength?theme::text:theme::muted,1,48,true);
+  if(visible>first){
+    std::memset(line,0,sizeof line);
+    const std::size_t second=std::min<std::size_t>(48,visible-first);
+    std::memcpy(line,model.speechText+start+first,second);
+    drawText(canvas,12,74,line,theme::text,1,48,true);
+  }
+  static constexpr const char* rows[3]={"QWERTYUIOP","ASDFGHJKL","ZXCVBNM012"};
+  static constexpr int counts[3]={10,9,10};
+  for(int row=0;row<3;++row)for(int key=0;key<counts[row];++key){
+    char label[2]={rows[row][key],0};
+    const bool enabled=row<2||key<7||model.speechMode==1;
+    button(canvas,speechKeyRect(row,key),label,enabled);
+  }
+  button(canvas,kSpeechMode,model.speechMode?"PHON":"TEXT",true,true,theme::blue);
+  button(canvas,kSpeechSpace,"SPACE");
+  button(canvas,kSpeechBack,"DEL",model.speechLength>0);
+  button(canvas,kSpeechClear,"CLR",model.speechLength>0);
+  button(canvas,kSpeechSend,"SEND",model.speechLength>0,false,theme::accent);
+  char footer[52];
+  std::snprintf(footer,sizeof footer,"%s / %u/%u / SEND USES CY1 APPLIED STATE",
+      model.speechMode?"PHONETIC":"TEXT",static_cast<unsigned>(model.speechLength),
+      static_cast<unsigned>(kUiSpeechTextMax));
+  drawText(canvas,10,198,footer,model.speechSupported?theme::muted:theme::line,1,50);
+}
 void drawMix(Canvas& canvas,const UiModel& model) {
+  if(model.companionEnabled&&model.speechSupported){drawSpeech(canvas,model);return;}
   if(model.companionEnabled){
     drawPanel(canvas,kPad,theme::panel);
     const int count=std::min<int>(6,model.meterCount);
@@ -710,7 +750,8 @@ void Ui::render(Canvas& target,const UiModel& model) const {
     for(int i=0;i<6;++i){
       const bool active=extendedPages[i]==model.page;const Rect rect=extendedTabRect(i);
       if(active)fill(canvas,rect.x+8,rect.y,rect.w-16,2,theme::accent);
-      centerText(canvas,rect,labels[i],active?theme::accent:theme::muted,1);
+      const char* label=i==1&&model.speechSupported?"TEXT":labels[i];
+      centerText(canvas,rect,label,active?theme::accent:theme::muted,1);
     }
   }else{
     static constexpr const char* labels[4]={"PLAY","MIX","XY","LINK"};
@@ -829,6 +870,19 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
     if(captureButton(kPanic,{ActionType::Panic}))return;
     if(kNote.contains(x,y)&&model.notesSupported){gesture_=Gesture::Note;emit({ActionType::NoteOn});return;}
   }else if(model.page==Page::Mix){
+    if(model.companionEnabled&&model.speechSupported){
+      static constexpr const char* rows[3]={"QWERTYUIOP","ASDFGHJKL","ZXCVBNM012"};
+      static constexpr int counts[3]={10,9,10};
+      for(int row=0;row<3;++row)for(int key=0;key<counts[row];++key){
+        const bool enabled=row<2||key<7||model.speechMode==1;
+        if(captureButton(speechKeyRect(row,key),{ActionType::SpeechKey,static_cast<int16_t>(rows[row][key])},enabled))return;
+      }
+      if(captureButton(kSpeechMode,{ActionType::SpeechToggleMode}))return;
+      if(captureButton(kSpeechSpace,{ActionType::SpeechKey,static_cast<int16_t>(' ')}))return;
+      if(captureButton(kSpeechBack,{ActionType::SpeechBackspace},model.speechLength>0))return;
+      if(captureButton(kSpeechClear,{ActionType::SpeechClear},model.speechLength>0))return;
+      captureButton(kSpeechSend,{ActionType::SpeechSubmit},model.speechLength>0);return;
+    }
     if(model.companionEnabled){
       if(captureButton(kXYPanic,{ActionType::Panic}))return;
       if(kXYNote.contains(x,y)&&model.notesSupported){gesture_=Gesture::Note;emit({ActionType::NoteOn});}
