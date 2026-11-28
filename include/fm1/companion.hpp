@@ -17,14 +17,16 @@ constexpr std::size_t kCompanionParameters = 8;
 constexpr std::size_t kCompanionMeters = 6;
 constexpr std::size_t kCompanionPresets = 8;
 constexpr std::size_t kCompanionMaxPayload = 48;
+constexpr std::size_t kCompanionTextMax = 384;
+constexpr std::size_t kCompanionTextChunk = 43;
 
-enum class CompanionInstrument : uint8_t { Unknown = 0, ZaaggenZ = 1, Xenoresonator = 2, Grimoire = 3 };
+enum class CompanionInstrument : uint8_t { Unknown = 0, ZaaggenZ = 1, Xenoresonator = 2, Grimoire = 3, Voxform = 4, Glossolalia = 5 };
 enum class CompanionSource : uint8_t { Unknown = 0, NativeEngine = 1, EmulatedFirmware = 2, PhysicalDevice = 3 };
 enum CompanionCapability : uint16_t {
     CompanionNotes = 1u << 0, CompanionParameters = 1u << 1,
     CompanionPresets = 1u << 2, CompanionXY = 1u << 3,
     CompanionTelemetry = 1u << 4, CompanionTransport = 1u << 5,
-    CompanionPattern = 1u << 6,
+    CompanionPattern = 1u << 6, CompanionText = 1u << 7,
 };
 enum class ParameterKind : uint8_t { Continuous, Enumeration, Switch, ReadOnly };
 struct CompanionParameter {
@@ -62,8 +64,9 @@ void formatCompanionParameter(const CompanionParameter&, int normalized, char* o
 enum class CompanionOp : uint8_t {
     Discover = 1, Identity = 2, GetState = 3, State = 4,
     SetParameter = 5, SetPreset = 6, Note = 7, Panic = 8, Error = 9,
+    TextChunk = 10, TextCommit = 11,
 };
-enum class CompanionError : uint8_t { Malformed = 1, Version = 2, Session = 3, Unsupported = 4, Range = 5, Sequence = 6 };
+enum class CompanionError : uint8_t { Malformed = 1, Version = 2, Session = 3, Unsupported = 4, Range = 5, Sequence = 6, QueueFull = 7 };
 struct CompanionPacket {
     CompanionOp op = CompanionOp::Discover;
     uint8_t major = kCompanionMajor, minor = kCompanionMinor;
@@ -109,6 +112,8 @@ public:
     MidiMessage setParameter(uint8_t parameter, uint8_t value);
     MidiMessage setPreset(uint8_t preset);
     MidiMessage note(uint8_t note, uint8_t velocity);
+    MidiMessage textChunk(uint8_t mode, uint16_t offset, const char* text, uint8_t count);
+    MidiMessage textCommit(uint8_t mode, uint16_t total);
     MidiMessage panic();
     bool receive(const uint8_t*, std::size_t, uint32_t now);
     void sent(const MidiMessage&, uint32_t now);
