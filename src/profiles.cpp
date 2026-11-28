@@ -72,6 +72,26 @@ const Profile kProfiles[] = {
         false, false, false, false,
         "Native Orbit Gate only. No verified device endpoint or physical MIDI.",
         {{0x03, 0, 0, 0, 0, 0, 0, 0}}
+    },
+    {
+        "voxform-native", "VOXFORM", "Programmable formant speech instrument", "TTS-002+CY1",
+        1, {{1, 0, 0, 0, 0, 0, 0, 0}},
+        {{"Voice", "", "", "", "", "", "", ""}},
+        {{{"Vowel space", 16, 64}, {"Articulation", 17, 95}, {"Speech rate", 18, 42}, {"Whisper", 19, 0},
+          {"Spectral tilt", 20, 85}, {"", 0, 0}, {"", 0, 0}, {"", 0, 0}}},
+        false, false, false, false,
+        "VIBEWARE VOXFORM CY1 speech endpoint required; TEXT page sends bounded plans.",
+        {{0x1f, 0, 0, 0, 0, 0, 0, 0}}
+    },
+    {
+        "glossolalia-native", "GLOSSOLALIA", "Generative artificial-language speech", "TTS-002+CY1",
+        1, {{1, 0, 0, 0, 0, 0, 0, 0}},
+        {{"Voice", "", "", "", "", "", "", ""}},
+        {{{"Syllables", 16, 48}, {"Complexity", 17, 80}, {"Mutation", 18, 20}, {"Density", 19, 80},
+          {"Quantise BPM", 20, 51}, {"Pitch scale", 21, 0}, {"Seed", 22, 17}, {"Vowel space", 23, 64}}},
+        false, false, false, false,
+        "VIBEWARE GLOSSOLALIA CY1 endpoint required; TEXT page selects linguistic or phonetic input.",
+        {{0xff, 0, 0, 0, 0, 0, 0, 0}}
     }
 };
 } // namespace
