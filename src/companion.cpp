@@ -7,10 +7,14 @@ namespace fm1 {
 namespace {
 constexpr uint16_t kCapabilities = CompanionNotes | CompanionParameters | CompanionPresets |
                                   CompanionXY | CompanionTelemetry;
+constexpr uint16_t kSpeechCapabilities = kCapabilities | CompanionText;
 const char* const kCharacters[] = {"Bloom Bark", "Formant Snarl", "Upper Chop", "Split Maul", "Crushed Teeth", "Harmonic Rip"};
 const char* const kZaagPresets[] = {"Native Bark", "Throat Walk", "Flea Circuit", "Iron Bellows", "Crushed Teeth Native", "Wire Lattice"};
 const char* const kOrbitRites[] = {"Amber", "Iron", "Abyss"};
 const char* const kMaterials[] = {"Ceramic", "Woodglass", "Alien metal", "Membrane"};
+const char* const kVoxPresets[] = {"Machine Voice", "Formant Instrument", "Artificial Language", "Cyber Sand"};
+const char* const kGlossModes[] = {"Generate", "Text Derived", "Phonetic"};
+const char* const kPitchScales[] = {"Open Fifths", "Minor", "Whole Tone", "Chromatic"};
 constexpr CompanionParameter continuous(const char* id, const char* label, uint8_t cc, int16_t initial) {
     return {id, label, ParameterKind::Continuous, 0, 127, initial, cc, "", nullptr, 0, true};
 }
@@ -35,6 +39,24 @@ const CompanionProfile kProfiles[] = {
      {{continuous("pitch_x", "Pitch X", 16, 48), continuous("material_y", "Material Y", 17, 70),
        unused(), unused(), unused(), unused(), unused(), unused()}},
      0x03, kOrbitRites, 3, 36, 59, "ca1b83a5f6c8f1e87dea671f93f7e2a6d3bc432f", false},
+    {CompanionInstrument::Voxform, "voxform-native", "1.0", 1, 0, kSpeechCapabilities,
+     {{{"morph", "Vowel space", ParameterKind::Continuous, 0, 254, 128, 16, "", nullptr, 0, true},
+       {"articulation", "Articulation", ParameterKind::Continuous, 0, 254, 190, 17, "", nullptr, 0, true},
+       {"rate", "Speech rate", ParameterKind::Continuous, 50, 200, 100, 18, "%", nullptr, 0, true},
+       {"whisper", "Whisper", ParameterKind::Continuous, 0, 254, 0, 19, "", nullptr, 0, true},
+       {"tilt", "Spectral tilt", ParameterKind::Continuous, 0, 254, 170, 20, "", nullptr, 0, true},
+       unused(), unused(), unused()}},
+     0x1f, kVoxPresets, 4, 36, 84, "7256d1c27d5d6b9778b4ff8f9a41a3773f48f32c", false},
+    {CompanionInstrument::Glossolalia, "glossolalia-native", "1.0", 1, 0, kSpeechCapabilities,
+     {{{"syllables", "Syllables", ParameterKind::Continuous, 1, 32, 13, 16, "", nullptr, 0, true},
+       {"complexity", "Complexity", ParameterKind::Continuous, 0, 254, 160, 17, "", nullptr, 0, true},
+       {"mutation", "Mutation", ParameterKind::Continuous, 0, 254, 40, 18, "", nullptr, 0, true},
+       {"density", "Density", ParameterKind::Continuous, 0, 254, 160, 19, "", nullptr, 0, true},
+       {"bpm", "Quantise BPM", ParameterKind::Continuous, 40, 240, 120, 20, "BPM", nullptr, 0, true},
+       {"scale", "Pitch scale", ParameterKind::Enumeration, 0, 3, 0, 21, "", kPitchScales, 4, true},
+       {"seed", "Seed", ParameterKind::Continuous, 0, 127, 17, 22, "", nullptr, 0, true},
+       {"morph", "Vowel space", ParameterKind::Continuous, 0, 254, 128, 23, "", nullptr, 0, true}}},
+     0xff, kGlossModes, 3, 36, 84, "7256d1c27d5d6b9778b4ff8f9a41a3773f48f32c", false},
 };
 bool textValid(const char* s, std::size_t maximum, bool allowEmpty = false) {
     if (!s || (!allowEmpty && !s[0])) return false;
@@ -53,6 +75,8 @@ bool operationValid(CompanionOp op, uint8_t size) {
         case CompanionOp::State: return size == 23;
         case CompanionOp::SetParameter: case CompanionOp::Note: return size == 2;
         case CompanionOp::SetPreset: case CompanionOp::Error: return size == 1;
+        case CompanionOp::TextChunk: return size >= 5 && size <= kCompanionMaxPayload;
+        case CompanionOp::TextCommit: return size == 3;
     }
     return false;
 }
@@ -63,6 +87,20 @@ CompanionPacket packetFor(CompanionOp op, uint32_t session, uint16_t sequence) {
     CompanionPacket packet;
     packet.op = op; packet.session = session; packet.sequence = sequence;
     return packet;
+}
+bool speechPayloadValid(const CompanionPacket& packet) {
+    if (packet.op == CompanionOp::TextChunk) {
+        if (packet.payload[0] > 1 || packet.payload[3] < 1 || packet.payload[3] > kCompanionTextChunk ||
+            packet.size != uint8_t(4u + packet.payload[3])) return false;
+        const uint16_t offset = read14(packet.payload.data()+1);
+        if (offset > kCompanionTextMax || offset + packet.payload[3] > kCompanionTextMax) return false;
+        for (unsigned i=0;i<packet.payload[3];++i)
+            if (packet.payload[4+i] < 32 || packet.payload[4+i] > 126) return false;
+    } else if (packet.op == CompanionOp::TextCommit) {
+        const uint16_t total=read14(packet.payload.data()+1);
+        if (packet.payload[0] > 1 || !total || total > kCompanionTextMax) return false;
+    }
+    return true;
 }
 }
 
@@ -79,7 +117,7 @@ bool validateCompanionProfile(const CompanionProfile& profile) {
     if (!instrumentValid(profile.instrument) || !textValid(profile.id, 31) ||
         !textValid(profile.version, 15) || !textValid(profile.sourceRevision, 40) ||
         profile.major != kCompanionMajor || profile.minor > 127 || !profile.parameterMask ||
-        (profile.capabilities & ~uint16_t(127)) || profile.noteMinimum > profile.noteMaximum ||
+        (profile.capabilities & ~uint16_t(255)) || profile.noteMinimum > profile.noteMaximum ||
         profile.noteMaximum > 127 || !profile.presetNames || !profile.presetCount || profile.presetCount > kCompanionPresets)
         return false;
     for (unsigned i = 0; i < profile.presetCount; ++i)
@@ -128,7 +166,7 @@ MidiMessage encodeCompanion(const CompanionPacket& packet) {
     MidiMessage message;
     if (!packet.session || packet.session > kCompanionSessionMask || packet.sequence > kCompanionSequenceMask ||
         packet.major > 127 || packet.minor > 127 || packet.size > kCompanionMaxPayload ||
-        !operationValid(packet.op, packet.size)) return message;
+        !operationValid(packet.op, packet.size) || !speechPayloadValid(packet)) return message;
     for (std::size_t i = 0; i < packet.size; ++i) if (packet.payload[i] > 127) return message;
     auto& d = message.data;
     d[0] = 0xf0; d[1] = 0x7d; d[2] = 'C'; d[3] = 'Y';
@@ -153,6 +191,7 @@ bool decodeCompanion(const uint8_t* data, std::size_t size, CompanionPacket& out
     if (!packet.session) return false;
     packet.sequence = read14(data+11);
     std::copy_n(data+14, packet.size, packet.payload.begin());
+    if (!speechPayloadValid(packet)) return false;
     output = packet;
     return true;
 }
@@ -266,6 +305,24 @@ MidiMessage CompanionSession::note(uint8_t noteNumber, uint8_t velocity) {
     const uint8_t data[] = {noteNumber, velocity};
     return command(CompanionOp::Note, data, 2);
 }
+MidiMessage CompanionSession::textChunk(uint8_t mode,uint16_t offset,const char* text,uint8_t count) {
+    const auto* profile=companionProfileFor(instrument_);
+    if (!profile || !(identity_.capabilities & CompanionText) || mode>1 || !text || !count ||
+        count>kCompanionTextChunk || offset>kCompanionTextMax || offset+count>kCompanionTextMax) return {};
+    uint8_t data[kCompanionMaxPayload]{};data[0]=mode;write14(data+1,offset);data[3]=count;
+    for(unsigned i=0;i<count;++i) {
+        const unsigned char ch=static_cast<unsigned char>(text[i]);
+        if(ch<32||ch>126)return {};
+        data[4+i]=ch;
+    }
+    return command(CompanionOp::TextChunk,data,static_cast<uint8_t>(4u+count));
+}
+MidiMessage CompanionSession::textCommit(uint8_t mode,uint16_t total) {
+    const auto* profile=companionProfileFor(instrument_);
+    if (!profile || !(identity_.capabilities & CompanionText) || mode>1 || !total || total>kCompanionTextMax) return {};
+    uint8_t data[3]={mode,static_cast<uint8_t>(total&127u),static_cast<uint8_t>((total>>7)&127u)};
+    return command(CompanionOp::TextCommit,data,3);
+}
 MidiMessage CompanionSession::panic() { return command(CompanionOp::Panic, nullptr, 0); }
 bool CompanionSession::receive(const uint8_t* data, std::size_t size, uint32_t now) {
     CompanionPacket packet;
@@ -295,7 +352,7 @@ bool CompanionSession::receive(const uint8_t* data, std::size_t size, uint32_t n
         lastReply_ = packet.sequence; hasReply_ = true; pending_ = false; timedOut_ = false;
         return true;
     }
-    if (packet.op == CompanionOp::Error && packet.payload[0] >= 1 && packet.payload[0] <= 6) {
+    if (packet.op == CompanionOp::Error && packet.payload[0] >= 1 && packet.payload[0] <= 7) {
         lastReply_ = packet.sequence; hasReply_ = true; pending_ = false; requestSent_ = false;
         if (packet.payload[0] == static_cast<uint8_t>(CompanionError::Version) ||
             packet.payload[0] == static_cast<uint8_t>(CompanionError::Session)) {
