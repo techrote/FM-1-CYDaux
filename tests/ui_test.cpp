@@ -105,6 +105,7 @@ int main(){
   ui.touch(fm1::TouchPhase::Down,285,147,model);ui.touch(fm1::TouchPhase::Up,285,147,model);
   require(recording.actions.size()==1&&recording.actions.back().type==fm1::ActionType::SpeechKey&&
           recording.actions.back().a=='2',"phonetic editor exposes stress digits");
+  recording.actions.clear();
   model.setupActive=true;ui.render(canvas,model);
   std::snprintf(model.setupSsid,sizeof(model.setupSsid),"CYDaux-AbCd");
   std::snprintf(model.setupPassword,sizeof(model.setupPassword),"a1b2c3d4");
