@@ -88,7 +88,7 @@ const Profile kProfiles[] = {
         1, {{1, 0, 0, 0, 0, 0, 0, 0}},
         {{"Voice", "", "", "", "", "", "", ""}},
         {{{"Syllables", 16, 48}, {"Complexity", 17, 80}, {"Mutation", 18, 20}, {"Density", 19, 80},
-          {"Quantise BPM", 20, 51}, {"Pitch scale", 21, 0}, {"Seed", 22, 17}, {"Vowel space", 23, 64}}},
+          {"Quantise BPM", 20, 51}, {"Pitch scale", 21, 0}, {"Seed", 22, 17}, {"Inventory", 23, 0}}},
         false, false, false, false,
         "VIBEWARE GLOSSOLALIA CY1 endpoint required; TEXT page selects linguistic or phonetic input.",
         {{0xff, 0, 0, 0, 0, 0, 0, 0}}
