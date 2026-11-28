@@ -14,6 +14,7 @@
 #include <cstring>
 #include "fm1/controller.hpp"
 #include "fm1/touch.hpp"
+#include "fm1/timing.hpp"
 #include "fm1/ui.hpp"
 #include "transport.hpp"
 
@@ -38,6 +39,8 @@ uint32_t generation=0, lastDraw=0, drawnRevision=UINT32_MAX;
 uint32_t lastTouch=0, lastContact=0, closePortalAt=0, bootHeldAt=0;
 uint32_t lastDiagnostics=0;
 uint32_t drawMicros=0, maximumDrawMicros=0, maximumLoopMicros=0;
+TimingSeries frameTiming, rasterTiming, pushTiming;
+PollTiming touchTiming;
 int lastX=0, lastY=0;
 MidiMessage deferredMessage;
 char setupSsid[24]="", setupPassword[16]="", formNonce[17]="";
@@ -79,12 +82,19 @@ void render() {
     const auto& model=controller.model();
     if (model.revision==drawnRevision || millis()-lastDraw<33) return;
     const uint32_t started=micros();
+    uint32_t raster=0, push=0;
     for (int y=0;y<kScreenHeight;y+=DisplayCanvas::rows) {
+        const uint32_t stripStart=micros();
         canvas.setStrip(y); ui.render(canvas,model);
+        const uint32_t rasterDone=micros();
         display.pushImage(0,y,kScreenWidth,DisplayCanvas::rows,canvas.pixels());
+        const uint32_t pushDone=micros();
+        raster+=rasterDone-stripStart; push+=pushDone-rasterDone;
     }
+    rasterTiming.add(raster); pushTiming.add(push);
     drawnRevision=model.revision; lastDraw=millis();
     drawMicros=micros()-started; maximumDrawMicros=std::max(maximumDrawMicros,drawMicros);
+    frameTiming.add(drawMicros);
 }
 
 struct CalibrationRecord {
@@ -134,6 +144,7 @@ TouchPoint captureCalibrationPoint() {
 }
 void calibrateTouch() {
     ui.cancelTouch(); fingerDown=false;
+    touchTiming.suspend();
     constexpr std::array<TouchPoint,3> targets{{{26,26},{293,26},{26,213}}};
     constexpr TouchPoint check{293,213};
     const char* message="Three points, then a separate check";
@@ -331,6 +342,7 @@ void pollLinks() {
 void pollTouch() {
     if (millis()-lastTouch<10) return;
     lastTouch=millis();
+    touchTiming.observe(micros());
     bool pressed=false;
     if (touch.touched()) {
         const auto raw=touch.getPoint();
@@ -404,6 +416,7 @@ void loop() {
         }
     } else if (digitalRead(0)!=LOW) { bootHeldAt=0; bootArmed=true; }
     if (millis()-lastDiagnostics>=30000) {
+        const uint32_t windowMs=millis()-lastDiagnostics;
         lastDiagnostics=millis();
         // ESP-IDF reports stack high-water marks in bytes. No credentials are logged.
         Serial.printf("memory heap=%u min=%u largest=%u loop_stack=%u radio_stack=%u\n",
@@ -413,6 +426,14 @@ void loop() {
             static_cast<unsigned long>(drawMicros),static_cast<unsigned long>(maximumDrawMicros),
             static_cast<unsigned long>(maximumLoopMicros),static_cast<unsigned>(sizeof(controller)),
             static_cast<unsigned>(sizeof(ui)));
+        Serial.printf("perf_window ms=%lu frames=%lu frame_mean_us=%lu frame_max_us=%lu raster_mean_us=%lu raster_max_us=%lu push_mean_us=%lu push_max_us=%lu touch_gaps=%lu touch_mean_us=%lu touch_max_us=%lu\n",
+            static_cast<unsigned long>(windowMs),static_cast<unsigned long>(frameTiming.count),
+            static_cast<unsigned long>(frameTiming.mean()),static_cast<unsigned long>(frameTiming.maximum),
+            static_cast<unsigned long>(rasterTiming.mean()),static_cast<unsigned long>(rasterTiming.maximum),
+            static_cast<unsigned long>(pushTiming.mean()),static_cast<unsigned long>(pushTiming.maximum),
+            static_cast<unsigned long>(touchTiming.gaps.count),static_cast<unsigned long>(touchTiming.gaps.mean()),
+            static_cast<unsigned long>(touchTiming.gaps.maximum));
+        frameTiming.reset(); rasterTiming.reset(); pushTiming.reset(); touchTiming.resetWindow();
     }
     render(); maximumLoopMicros=std::max<uint32_t>(maximumLoopMicros,micros()-loopStarted); delay(2);
 }
