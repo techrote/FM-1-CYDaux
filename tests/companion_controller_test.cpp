@@ -140,7 +140,7 @@ void speechSubmission() {
             assert(total==std::strlen(phrase)&&offset==total);commitSequence=packet.sequence;
         }
     }
-    assert(chunks==3&&commitSequence);
+    assert(chunks==(std::strlen(phrase)+kCompanionTextChunk-1)/kCompanionTextChunk&&commitSequence);
     CompanionPacket busy;busy.op=CompanionOp::Error;busy.session=discover.session;busy.sequence=commitSequence;
     busy.size=1;busy.payload[0]=static_cast<uint8_t>(CompanionError::QueueFull);
     const auto busyMessage=encodeCompanion(busy);controller.receive(busyMessage.data.data(),busyMessage.size);
