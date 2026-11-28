@@ -56,7 +56,9 @@ void profiles() {
         invalid=*p; invalid.parameters[1].id=invalid.parameters[0].id; assert(!validateCompanionProfile(invalid));
         invalid=*p; invalid.parameters[1].cc=invalid.parameters[0].cc; assert(!validateCompanionProfile(invalid));
         invalid=*p; invalid.parameters[0].maximum=-1; assert(!validateCompanionProfile(invalid));
-        invalid=*p; invalid.parameters[3].choiceCount=33; assert(!validateCompanionProfile(invalid));
+        for(std::size_t i=0;i<8;++i) if((p->parameterMask&(1u<<i))&&p->parameters[i].kind==ParameterKind::Enumeration) {
+            invalid=*p;invalid.parameters[i].choiceCount=33;assert(!validateCompanionProfile(invalid));break;
+        }
         invalid=*p; invalid.noteMaximum=255; assert(!validateCompanionProfile(invalid));
         invalid=*p; invalid.presetCount=33; assert(!validateCompanionProfile(invalid));
     }
