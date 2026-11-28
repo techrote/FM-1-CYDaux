@@ -222,6 +222,36 @@ void endpointRetirement() {
     assert(!receive(session,encodeCompanion(error),1) && session.ready());
     assert(session.note(48,100).size); // one refused value does not revoke identity
 }
+void speechRelease() {
+    for (auto instrument : {CompanionInstrument::Voxform, CompanionInstrument::Glossolalia}) {
+        CompanionReleaseTracker tracker;
+        CompanionSession session;
+        ready(session,instrument,90,0);
+        tracker.sent(companionDiscover(instrument,90));
+        const auto chunk=session.textChunk(0,0,"HELLO",5);
+        assert(chunk.size);
+        tracker.sent(chunk);
+        assert(tracker.needsRelease());
+        const auto panic=decoded(tracker.panicMessage());
+        assert(panic.session==90 && panic.sequence==decoded(chunk).sequence+1);
+        auto stale=panic; stale.sequence=decoded(chunk).sequence;
+        tracker.sent(encodeCompanion(stale));
+        assert(tracker.needsRelease());
+        tracker.sent(encodeCompanion(panic));
+        assert(!tracker.needsRelease());
+        // A fresh commit can sound even if staging was not observed locally.
+        tracker.reset();
+        ready(session,instrument,91,0);
+        tracker.sent(companionDiscover(instrument,91));
+        const auto commit=session.textCommit(1,5);
+        assert(commit.size);
+        tracker.sent(commit);
+        assert(tracker.needsRelease());
+        assert(decoded(tracker.panicMessage()).sequence==decoded(commit).sequence+1);
+        tracker.sent(tracker.panicMessage());
+        assert(!tracker.needsRelease());
+    }
+}
 void independentRelease() {
     CompanionReleaseTracker tracker;
     CompanionSession session;
@@ -271,6 +301,6 @@ void independentRelease() {
 }
 }
 int main() {
-    profiles(); malformed(); speechCodec(); sessions(); negotiationAndWrap(); endpointRetirement(); independentRelease();
+    profiles(); malformed(); speechCodec(); sessions(); negotiationAndWrap(); endpointRetirement(); independentRelease(); speechRelease();
     std::cout << "companion metadata, codec, negotiation, session, freshness and wrap tests passed\n";
 }

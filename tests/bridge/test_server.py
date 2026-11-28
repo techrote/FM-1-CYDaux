@@ -340,6 +340,47 @@ class CompanionEpochSocketTests(unittest.TestCase):
         self.assertEqual(self.endpoint.sent[-1], cy(8, 99, 2))
         self.assertIsNone(self.server.client)
 
+    def test_speech_routes_forward_and_release_each_epoch(self):
+        self.hello()
+        for session, profile, instrument in ((99, "voxform-native", 4),
+                                              (100, "glossolalia-native", 5)):
+            self.peer.send({"type": "profile", "id": profile})
+            self.barrier()
+            self.assertEqual(self.server.client.session.profile, profile)
+            start = len(self.endpoint.sent)
+            messages = [cy(1, session, 0, (instrument,)),
+                        cy(8, session, 1),
+                        cy(10, session, 2, (0, 0, 0, 43, *([65] * 43))),
+                        cy(10, session, 3, (0, 43, 0, 1, 66))]
+            if instrument == 5:
+                messages.append(cy(11, session, 4, (0, 44, 0)))
+            for message in messages:
+                self.send_cy(message)
+            self.barrier()
+            self.assertEqual(list(self.endpoint.sent)[start:], messages)
+            self.assertTrue(self.server.client.session.companion_notes)
+            last = messages[-1][11]
+            for payload in ((0, 0, 0, 0), (2, 0, 0, 1, 65),
+                            (0, 0, 3, 1, 65), (0, 0, 0, 2, 65),
+                            (0, 0, 0, 1, 31)):
+                self.send_cy(cy(10, session, last + 8191, payload))
+                self.assertEqual(self.peer.next()["type"], "error")
+            for payload in ((0, 0, 0), (2, 1, 0), (0, 1, 3)):
+                self.send_cy(cy(11, session, last + 8191, payload))
+                self.assertEqual(self.peer.next()["type"], "error")
+            # An old Panic and an unrelated discovery cannot cancel duty.
+            self.send_cy(cy(8, session, last))
+            self.send_cy(cy(1, session + 7, 0, (instrument,)))
+            self.assertEqual(self.peer.next()["type"], "error")
+            self.barrier()
+            self.peer.close()
+            for _ in range(10):
+                self.server.step(0.001)
+            self.assertEqual(list(self.endpoint.sent)[start:],
+                             messages + [cy(8, session, last), cy(8, session, last + 1)])
+            self.assertIsNone(self.server.client)
+            self.reconnect()
+
     def test_non_cy1_sysex_and_other_version_are_not_filtered(self):
         self.hello()
         legacy = (0xF0, 0x7D, 0x46, 0x4C, 1, 0xF7)

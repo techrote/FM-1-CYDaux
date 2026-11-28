@@ -398,7 +398,10 @@ void CompanionReleaseTracker::sent(const MidiMessage& message) {
     // responsibility for the Note that actually consumed that sequence.
     if (!companionSequenceAfter(packet.sequence, sequence_)) return;
     sequence_ = packet.sequence;
-    if (packet.op == CompanionOp::Note && packet.payload[1]) notesTouched_ = true;
+    // Speech staging and commit need the same epoch-owned emergency release
+    // as a Note: Panic retires partial text and sounding speech.
+    if ((packet.op == CompanionOp::Note && packet.payload[1]) ||
+        packet.op == CompanionOp::TextChunk || packet.op == CompanionOp::TextCommit) notesTouched_ = true;
     else if (packet.op == CompanionOp::Panic) notesTouched_ = false;
 }
 MidiMessage CompanionReleaseTracker::panicMessage() const {

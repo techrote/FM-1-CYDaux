@@ -18,16 +18,34 @@ LOG = logging.getLogger("fm1cyd.bridge")
 CLIENT_TIMEOUT = 6.0
 MAX_OUTGOING_BYTES = 16 * 1024
 LEGACY_PROFILES = frozenset(("sloop", "skiff", "melodee", "x0x"))
-COMPANION_PROFILES = frozenset(("zaaggenz-native", "xenoresonator-native", "grimoire-native"))
+COMPANION_PROFILES = frozenset(("zaaggenz-native", "xenoresonator-native", "grimoire-native",
+                               "voxform-native", "glossolalia-native"))
 PROFILES = LEGACY_PROFILES | COMPANION_PROFILES
 CY1_PREFIX = (0xF0, 0x7D, 0x43, 0x59, 1, 0)
 CY1_SIZES = {1: 1, 2: 6, 3: 0, 4: 23, 5: 2, 6: 1, 7: 2, 8: 0, 9: 1}
 
 
 def valid_cy1_envelope(message: tuple[int, ...]) -> bool:
-    return (len(message) >= 15 and message[:6] == CY1_PREFIX
-            and len(message) == 15 + message[13]
-            and CY1_SIZES.get(message[6]) == message[13])
+    if (len(message) < 15 or message[:6] != CY1_PREFIX
+            or len(message) != 15 + message[13] or message[-1] != 0xF7
+            or any(value > 127 for value in message[1:-1])):
+        return False
+    op, size = message[6], message[13]
+    # Mirror the already implemented CY1 speech codec, not a new wire format.
+    if op == 10:
+        if not 5 <= size <= 47:
+            return False
+        mode, low, high, count = message[14:18]
+        offset = low | high << 7
+        return (mode <= 1 and 1 <= count <= 43 and size == 4 + count
+                and offset + count <= 384
+                and all(32 <= value <= 126 for value in message[18:-1]))
+    if op == 11:
+        if size != 3:
+            return False
+        mode, low, high = message[14:17]
+        return mode <= 1 and 1 <= (low | high << 7) <= 384
+    return CY1_SIZES.get(op) == size
 
 
 @dataclass
@@ -79,7 +97,10 @@ class Session:
             # Duplicate mutations cannot have been accepted by the endpoint.
             # Do not allow an equal-sequence Panic to cancel Note release duty.
             return
-        if message[6] == 7 and message[13] == 2 and message[15] > 0:
+        if (message[6] == 7 and message[13] == 2 and message[15] > 0
+                or message[6] in (10, 11)):
+            # A partial speech upload also owns release responsibility: Panic
+            # retires staged text as well as active speech and notes.
             self.companion_notes = True
         elif message[6] == 8 and message[13] == 0:
             self.companion_notes = False
