@@ -42,6 +42,23 @@ jobs:
         run: cmake --build build --config Release --parallel 2
       - name: Native behavioral tests
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Pinned Chronomorph touchscreen to local ingress semantic witness
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in platform:45708e906616dd2a4201b4fd69665191b26e394e gen:d72ae0401464a7fc6df68ec9c7a28e96996f8998; do
+            name=${pair%%:*}
+            sha=${pair#*:}
+            dir="$RUNNER_TEMP/cydaux-chrono-$name"
+            git init "$dir"
+            git -C "$dir" fetch --depth=1 https://github.com/techrote/FM-1-VIBEWARE.git "$sha"
+            git -C "$dir" checkout --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+          done
+          for cc in gcc clang; do
+            python simulator/chrono_ingress_witness.py --binary build/fm1-simulator --platform "$RUNNER_TEMP/cydaux-chrono-platform/platform/emulator" --engine "$RUNNER_TEMP/cydaux-chrono-gen/instruments/chronomorph" --cc "$cc" | tee "build/chrono-ingress-$cc.txt"
+          done
       - name: Bridge protocol, sockets and native-controller integration
         run: python -m unittest discover -s tests/bridge -v
       - name: Simulator HTTP and framebuffer tests
@@ -97,6 +114,7 @@ jobs:
           path: |
             build/extracted-*.json
             build/resource-measurements.json
+            build/chrono-ingress-*.txt
             build/browser-evidence/
             build/Testing/Temporary/LastTest.log
           if-no-files-found: warn

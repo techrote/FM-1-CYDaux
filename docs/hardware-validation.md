@@ -186,3 +186,22 @@ hardware.
 
 Mark only the exact firmware revision and route that passed. Leave untested
 routes pending; a mock or one firmware's success does not qualify another.
+
+## Target timing windows (owner measurement, not host qualification)
+
+At 115200 baud, record consecutive `perf_window` lines after calibration and
+boot have settled. Each interval reports elapsed milliseconds, completed frame
+count, frame/raster/display-push mean and maximum microseconds, and actual touch
+poll gap count/mean/maximum microseconds. A zero frame count means no redraw in
+that interval, not a zero-duration frame. Push timing is elapsed call time, not
+optically measured display latency. Touch gaps measure service scheduling, not
+finger-to-sound latency; the intentional calibration pause is excluded. Existing
+heap and stack diagnostics remain separate.
+
+Record at least two full intervals each in idle Demo, sustained XY drag,
+local sequencer and profile switching, then repeat on the configured mock route.
+Keep the raw serial logs with firmware revision and route. Report observed
+frames per second as frames / elapsed seconds, and compare worst touch gaps
+against the idle case. Repeat real MIDI routes only after owner-approved setup.
+No physical timing, throughput, memory or acceptance claim follows from the
+host test or firmware build alone.
