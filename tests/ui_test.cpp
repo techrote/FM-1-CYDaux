@@ -90,6 +90,21 @@ int main(){
   recording.actions.clear();
   ui.touch(fm1::TouchPhase::Down,280,130,model);ui.touch(fm1::TouchPhase::Up,280,130,model);
   require(recording.actions.empty(),"unused mixer slots do not emit");
+  recording.actions.clear();
+  model.companionEnabled=true;model.speechSupported=true;model.page=fm1::Page::Mix;
+  model.speechLength=5;std::snprintf(model.speechText,sizeof(model.speechText),"HELLO");
+  ui.render(canvas,model);
+  ui.touch(fm1::TouchPhase::Down,20,97,model);ui.touch(fm1::TouchPhase::Up,20,97,model);
+  require(recording.actions.size()==1&&recording.actions.back().type==fm1::ActionType::SpeechKey&&
+          recording.actions.back().a=='Q',"speech keyboard emits bounded key action");
+  recording.actions.clear();
+  ui.touch(fm1::TouchPhase::Down,30,178,model);ui.touch(fm1::TouchPhase::Up,30,178,model);
+  require(recording.actions.size()==1&&recording.actions.back().type==fm1::ActionType::SpeechToggleMode,
+          "speech editor toggles text/phonetic mode");
+  recording.actions.clear();model.speechMode=1;
+  ui.touch(fm1::TouchPhase::Down,285,147,model);ui.touch(fm1::TouchPhase::Up,285,147,model);
+  require(recording.actions.size()==1&&recording.actions.back().type==fm1::ActionType::SpeechKey&&
+          recording.actions.back().a=='2',"phonetic editor exposes stress digits");
   model.setupActive=true;ui.render(canvas,model);
   std::snprintf(model.setupSsid,sizeof(model.setupSsid),"CYDaux-AbCd");
   std::snprintf(model.setupPassword,sizeof(model.setupPassword),"a1b2c3d4");
