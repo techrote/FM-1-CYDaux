@@ -64,6 +64,7 @@ void Controller::rebuild() {
     model_.noteMaximum=companion?companion->noteMaximum:127;
     model_.notesSupported=active() && (!companion || companionAllows(CompanionNotes));
     model_.sequenceSupported=companion && model_.notesSupported;
+    model_.speechSupported=companion && (companion->capabilities & CompanionText);
     model_.sequence=sequencer_.view();
     model_.presetCount=companion?companion->presetCount:0;
     model_.presetIndex=std::min<uint8_t>(model_.program,model_.presetCount?model_.presetCount-1:0);
@@ -140,6 +141,13 @@ void Controller::selectProfile(std::size_t index) {
             sequencer_.setNote(static_cast<int>(i),std::max(int(companion->noteMinimum),
                 std::min(int(companion->noteMaximum),int(sequencer_.view().steps[i].note))));
     }
+    model_.speechMode=0;model_.speechLength=0;model_.speechText[0]=0;
+    if (const auto* speech=companionProfile(); speech && (speech->capabilities&CompanionText)) {
+        const char* initial=speech->instrument==CompanionInstrument::Voxform?
+            "HELLO MACHINE VOICE":"HELLO ARTIFICIAL LANGUAGE";
+        std::snprintf(model_.speechText,sizeof(model_.speechText),"%s",initial);
+        model_.speechLength=static_cast<uint16_t>(std::strlen(model_.speechText));
+    }
     if (!companionProfile() && (model_.page==Page::Sequence || model_.page==Page::Presets)) model_.page=Page::Play;
     if (wasLinked) {
         model_.connection=ConnectionState::Offline;
@@ -197,6 +205,10 @@ void Controller::didSend(const MidiMessage& m) {
     companion_.sent(m,now_);
     CompanionPacket extended;
     if (decodeCompanion(m.data.data(),m.size,extended) && extended.session==companion_.session() &&
+        speechTransactionActive() && extended.sequence==speechTxSequence_) {
+        speechTxSent_=true;speechTxSentAt_=now_;
+    }
+    if (decodeCompanion(m.data.data(),m.size,extended) && extended.session==companion_.session() &&
         extended.op==CompanionOp::SetParameter && extended.size==2 && extended.payload[0]<kProfileControls) {
         auto& value=values_[0][extended.payload[0]];
         if (value.origin==ValueOrigin::Pending && value.value==extended.payload[1]) value.origin=ValueOrigin::Sent;
@@ -229,6 +241,9 @@ void Controller::setParameter(std::size_t track,std::size_t parameter,int value)
     value=clamp7(value);
     const auto& spec=p.parameters[parameter];
     const auto* companion=companionProfile();
+    if (companion && speechTransactionActive() && model_.transport!=TransportKind::Demo) {
+        setNotice("Speech transfer active; control edit deferred"); return;
+    }
     if (companion) {
         if (!companionAllows(CompanionParameters) || !companion->parameters[parameter].writable) return;
         value=companionParameterNormalized(companion->parameters[parameter],
@@ -265,6 +280,7 @@ void Controller::releaseNote() {
 bool Controller::emitNote(uint8_t channel,uint8_t note,uint8_t velocity) {
     if (model_.transport==TransportKind::Demo) return true;
     if (companionProfile()) {
+        if (speechTransactionActive()) return false;
         if (!companionAllows(CompanionNotes)) return false;
         if (count_==kQueueSize && velocity) return false;
         return enqueue(companion_.note(note,velocity));
@@ -301,6 +317,7 @@ void Controller::panic() {
 }
 void Controller::discardPending() {
     read_=write_=count_=0;
+    clearSpeechTransaction();
     companion_.cancelPending();
     for (auto& track:values_) for (auto& value:track)
         if (value.origin==ValueOrigin::Pending) value={-1,ValueOrigin::Unknown};
@@ -325,6 +342,7 @@ bool Controller::requestEditor(const MidiMessage& message) {
 }
 void Controller::selectPreset(int preset) {
     const auto* profile=companionProfile();
+    if (speechTransactionActive()) { setNotice("Speech transfer active; preset deferred"); return; }
     if (!profile || !active() || !companionAllows(CompanionPresets) ||
         preset<0 || preset>=profile->presetCount) return;
     ++model_.interactionEpoch;
@@ -334,6 +352,62 @@ void Controller::selectPreset(int preset) {
         setNotice("Preview preset name only; connect for actual sound");
     } else if (count_<kQueueSize && enqueue(companion_.setPreset(static_cast<uint8_t>(preset))))
         setNotice("Preset requested; waiting for endpoint state");
+}
+void Controller::clearSpeechTransaction() {
+    speechTxText_[0]=0;speechTxLength_=speechTxOffset_=speechTxSequence_=0;
+    speechTxSentAt_=0;speechTxMode_=speechTxLastCount_=0;
+    speechTxPhase_=SpeechTxPhase::Idle;speechTxSent_=false;
+}
+bool Controller::queueSpeechStep() {
+    if(!speechTransactionActive()||speechTxSequence_||count_||!companion_.ready())return false;
+    if(speechTxPhase_==SpeechTxPhase::Chunk&&speechTxOffset_>=speechTxLength_)speechTxPhase_=SpeechTxPhase::Commit;
+    MidiMessage message;
+    if(speechTxPhase_==SpeechTxPhase::Panic) message=companion_.panic();
+    else if(speechTxPhase_==SpeechTxPhase::Chunk) {
+        speechTxLastCount_=static_cast<uint8_t>(std::min<std::size_t>(kCompanionTextChunk,speechTxLength_-speechTxOffset_));
+        message=companion_.textChunk(speechTxMode_,speechTxOffset_,speechTxText_.data()+speechTxOffset_,speechTxLastCount_);
+    } else if(speechTxPhase_==SpeechTxPhase::Commit)
+        message=companion_.textCommit(speechTxMode_,speechTxLength_);
+    else return false;
+    CompanionPacket packet;
+    if(!message.size||!decodeCompanion(message.data.data(),message.size,packet)||!enqueue(message))return false;
+    speechTxSequence_=packet.sequence;speechTxSent_=false;return true;
+}
+void Controller::advanceSpeechTransaction() {
+    const auto phase=speechTxPhase_;
+    speechTxSequence_=0;speechTxSent_=false;
+    if(phase==SpeechTxPhase::Panic)speechTxPhase_=SpeechTxPhase::Chunk;
+    else if(phase==SpeechTxPhase::Chunk) {
+        speechTxOffset_=static_cast<uint16_t>(speechTxOffset_+speechTxLastCount_);
+        speechTxPhase_=speechTxOffset_>=speechTxLength_?SpeechTxPhase::Commit:SpeechTxPhase::Chunk;
+    } else if(phase==SpeechTxPhase::Commit) {
+        const bool phonetic=speechTxMode_!=0;clearSpeechTransaction();lastCompanionPoll_=now_;
+        setNotice(phonetic?"Phonetic plan applied by endpoint":"Text plan applied by endpoint");return;
+    }
+    if(!queueSpeechStep())setNotice("Speech transfer waiting for endpoint/transport");
+}
+void Controller::submitSpeech() {
+    const auto* profile=companionProfile();
+    if (!profile || !(profile->capabilities&CompanionText) || !model_.speechLength) {
+        setNotice("Enter text or phonemes before sending"); return;
+    }
+    if (model_.transport==TransportKind::Demo) {
+        setNotice("Speech text staged locally; connect an endpoint to render it"); return;
+    }
+    if (!active() || !companionAllows(CompanionText)) {
+        setNotice("Matching speech endpoint is not ready"); return;
+    }
+    if(speechTransactionActive()) {setNotice("Speech transfer already in progress");return;}
+    stopSequence();
+    // Replacement starts with an acknowledged Panic. It retires old note,
+    // phrase and partial text state before the first TextChunk is admitted.
+    discardPending();sequencer_.abandonAfterPanic();heldSent_=false;model_.noteHeld=false;
+    speechTxLength_=model_.speechLength;speechTxMode_=model_.speechMode;speechTxOffset_=0;
+    std::memcpy(speechTxText_.data(),model_.speechText,speechTxLength_+1u);
+    speechTxPhase_=SpeechTxPhase::Panic;
+    if(!queueSpeechStep()){clearSpeechTransaction();setNotice("Speech transport busy; nothing submitted");return;}
+    setNotice(model_.speechMode?"Phonetic replacement queued; awaiting endpoint":
+                                "Text replacement queued; awaiting endpoint");
 }
 void Controller::dispatch(UiAction a) {
     const auto& p=profileAt(model_.profileIndex);
@@ -412,6 +486,7 @@ void Controller::dispatch(UiAction a) {
         case ActionType::NoteOff: releaseNote(); break;
         case ActionType::Panic: panic(); break;
         case ActionType::TogglePlay:
+            if (companionProfile() && speechTransactionActive()) {setNotice("Speech transfer active; sequence start deferred");break;}
             if (companionProfile()) {
                 if (model_.sequenceSupported) {
                     releaseNote();
@@ -467,6 +542,7 @@ void Controller::dispatch(UiAction a) {
         case ActionType::Disconnect: stopSequence(); releaseNote(); platformAction_=a; platformPending_=true; break;
         case ActionType::Configure: stopSequence(); releaseNote(); platformAction_=a; platformPending_=true; break;
         case ActionType::Refresh:
+            if(speechTransactionActive()){setNotice("Speech transfer active; Panic cancels it");break;}
             if (companionProfile() && model_.connection==ConnectionState::Connected) {
                 if (companionRetired_) {
                     // Release tracking belongs to the transport epoch. A new
@@ -489,6 +565,7 @@ void Controller::dispatch(UiAction a) {
             else setNotice("Set tempo on the instrument");
             break;
         case ActionType::ToggleSequence:
+            if(speechTransactionActive()){setNotice("Speech transfer active; sequence start deferred");break;}
             if (model_.sequenceSupported) {
                 releaseNote();
                 if (sequencer_.view().running) stopSequence();
@@ -533,6 +610,32 @@ void Controller::dispatch(UiAction a) {
                 std::min(int(model_.noteMaximum),model_.note+a.a))); break;
         case ActionType::VelocityDelta: model_.velocity=std::max(1,clamp7(model_.velocity+a.a)); break;
         case ActionType::ToggleXYGate: releaseNote(); model_.xyTouchGate=!model_.xyTouchGate; break;
+        case ActionType::SpeechKey:
+            if (model_.speechSupported && model_.speechLength<kUiSpeechTextMax) {
+                const char ch=static_cast<char>(a.a);
+                const bool letter=ch>='A'&&ch<='Z';
+                const bool phoneticDigit=model_.speechMode==1 && ch>='0'&&ch<='2';
+                if(letter||ch==' '||phoneticDigit) {
+                    model_.speechText[model_.speechLength++]=ch;
+                    model_.speechText[model_.speechLength]=0;
+                }
+            }
+            break;
+        case ActionType::SpeechBackspace:
+            if(model_.speechSupported&&model_.speechLength)model_.speechText[--model_.speechLength]=0;
+            break;
+        case ActionType::SpeechClear:
+            if(model_.speechSupported){model_.speechLength=0;model_.speechText[0]=0;}
+            break;
+        case ActionType::SpeechToggleMode:
+            if(model_.speechSupported){
+                model_.speechMode^=1u;model_.speechLength=0;model_.speechText[0]=0;
+                ++model_.interactionEpoch;
+                setNotice(model_.speechMode?"Phoneme editor: use symbols plus stress 0/1/2":
+                                             "Text editor: enter bounded ASCII words");
+            }
+            break;
+        case ActionType::SpeechSubmit: if(model_.speechSupported)submitSpeech(); break;
     }
     rebuild();
 }
@@ -546,7 +649,7 @@ void Controller::setConnection(ConnectionState state,bool mockPeer,const char* d
     // old sequencer command or pending mutation may cross the new epoch.
     sequencer_.abandonAfterPanic(); companion_.reset();
     model_.connection=state; model_.mockPeer=mockPeer;
-    read_=write_=count_=0; heldSent_=false; model_.noteHeld=false;
+    read_=write_=count_=0; clearSpeechTransaction(); heldSent_=false; model_.noteHeld=false;
     model_.playingKnown=false; model_.playing=false; model_.syncSupported=false;
     editorConfirmed_=false; editorProtocol_=0; touchedChannels_=0;
     pendingCommand_=-1; pendingOperation_=-1; pendingSent_=false; resetValues();
@@ -589,11 +692,17 @@ void Controller::tick(uint32_t ms) {
     now_=ms;
     if (companionProfile() && model_.connection==ConnectionState::Connected) {
         companion_.tick(ms);
+        if(speechTransactionActive()&&speechTxSent_&&uint32_t(ms-speechTxSentAt_)>=1000u) {
+            clearSpeechTransaction();read_=write_=count_=0;
+            if(companion_.ready()){const auto emergency=companion_.panic();if(emergency.size)enqueue(emergency);}
+            setNotice("Speech transfer timed out; panic requested; no replay");
+        }
+        if(speechTransactionActive()&&!speechTxSequence_&&!count_) (void)queueSpeechStep();
         if (companion_.timedOut() && !companionTimeoutShown_) {
             companionTimeoutShown_=true;
             setNotice(companion_.ready()?"Endpoint read timed out; use Refresh":"No matching endpoint; extended controls disabled");
         }
-        if (companion_.ready() && !companion_.pending() && count_<kQueueSize && uint32_t(ms-lastCompanionPoll_)>=100) {
+        if (!speechTransactionActive() && companion_.ready() && !companion_.pending() && count_<kQueueSize && uint32_t(ms-lastCompanionPoll_)>=100) {
             const auto request=companion_.requestState(ms);
             if (request.size && enqueue(request)) lastCompanionPoll_=ms;
             else companion_.cancelPending();
@@ -621,16 +730,35 @@ void Controller::receive(const uint8_t* data,std::size_t size) {
     const auto& p=profileAt(model_.profileIndex);
     if (companionProfile()) {
         const bool wasReady=companion_.ready();
-        if (companion_.receive(data,size,now_)) {
+        CompanionPacket response;
+        const bool decoded=decodeCompanion(data,size,response);
+        const bool current=decoded&&response.session==companion_.session();
+        const bool speechReply=speechTransactionActive()&&current&&response.sequence==speechTxSequence_;
+        const bool queueFull=current&&response.sequence==companion_.sequence()&&
+            response.op==CompanionOp::Error&&response.size==1&&
+            response.payload[0]==static_cast<uint8_t>(CompanionError::QueueFull);
+        const bool accepted=companion_.receive(data,size,now_);
+        if (accepted) {
             if (!wasReady && companion_.ready()) {
                 setNotice("Endpoint matched: controls and state ready");
                 const auto request=companion_.requestState(now_);
                 if (request.size && !enqueue(request)) companion_.cancelPending();
-            } else applyCompanionState();
-        }
+            } else {
+                applyCompanionState();
+                if(speechReply&&response.op==CompanionOp::State)advanceSpeechTransaction();
+            }
+        } else if(speechReply&&response.op==CompanionOp::Error&&response.size==1) {
+            const uint8_t code=response.payload[0];
+            clearSpeechTransaction();read_=write_=count_=0;
+            if(companion_.ready()){const auto emergency=companion_.panic();if(emergency.size)enqueue(emergency);}
+            if(code==static_cast<uint8_t>(CompanionError::QueueFull))
+                setNotice("Endpoint speech queue full; transfer aborted and panic requested");
+            else setNotice("Speech transfer rejected; panic requested; no replay");
+        } else if(queueFull&&companion_.ready())
+            setNotice("Endpoint speech queue full; command was not applied");
         if (wasReady && !companion_.ready()) {
             // The peer has retired our session/version. Never retain its
-            // queued attack, local loop or apparent value confirmation.
+            // queued attack, local loop, speech transaction or apparent value confirmation.
             discardPending(); sequencer_.abandonAfterPanic();
             heldSent_=false; model_.noteHeld=false; ++model_.interactionEpoch;
             companionRetired_=true; resetValues();

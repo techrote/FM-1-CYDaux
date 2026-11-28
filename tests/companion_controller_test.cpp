@@ -97,6 +97,87 @@ void releaseAndReconnect() {
     rig.connect("xenoresonator-native");
     assert(!rig.engine.snapshot().gate && !rig.controller.model().sequence.running);
 }
+void speechSubmission() {
+    using namespace fm1;
+    Controller controller;
+    const int index=profileIndex("voxform-native");assert(index>=0);
+    controller.selectProfile(static_cast<std::size_t>(index));
+    controller.dispatch({ActionType::SelectTransport,static_cast<int16_t>(TransportKind::Wifi)});
+    UiAction platform{ActionType::Refresh};while(controller.takePlatformAction(platform)){}
+    controller.setConnection(ConnectionState::Connected);
+    MidiMessage message;assert(controller.popMidi(message));controller.didSend(message);
+    CompanionPacket discover;assert(decodeCompanion(message.data.data(),message.size,discover));
+    const auto* profile=companionProfileFor(CompanionInstrument::Voxform);assert(profile);
+    auto identity=companionIdentity({CompanionInstrument::Voxform,1,0,profile->capabilities,CompanionSource::PhysicalDevice},
+                                    discover.session,discover.sequence);
+    controller.receive(identity.data.data(),identity.size);
+    assert(controller.model().companionReady&&controller.model().speechSupported);
+    assert(controller.popMidi(message));controller.didSend(message);
+    CompanionPacket query;assert(decodeCompanion(message.data.data(),message.size,query)&&query.op==CompanionOp::GetState);
+    CompanionSnapshot state;state.validMask=profile->parameterMask;state.note=60;state.preset=0;state.meterCount=2;
+    auto initialState=companionState(state,discover.session,query.sequence);
+    controller.receive(initialState.data.data(),initialState.size);
+    assert(controller.model().telemetryAvailable);
+
+    controller.dispatch({ActionType::SpeechClear});
+    static constexpr char phrase[]=
+        "THE QUICK BROWN MACHINE VOICE CROSSES THE SYNTHETIC VOWEL FIELD AND RETURNS WITH ARTICULATED SPEECH";
+    for(const char ch:phrase)if(ch)controller.dispatch({ActionType::SpeechKey,static_cast<int16_t>(ch)});
+    controller.dispatch({ActionType::SpeechSubmit});
+
+    std::size_t offset=0,chunks=0;bool committed=false;unsigned packets=0;
+    while(!committed) {
+        assert(controller.popMidi(message));++packets;
+        CompanionPacket packet;assert(decodeCompanion(message.data.data(),message.size,packet));
+        controller.didSend(message);
+        MidiMessage unexpected;assert(!controller.popMidi(unexpected));
+        if(packet.op==CompanionOp::Panic) {
+            assert(packets==1);
+        } else if(packet.op==CompanionOp::TextChunk) {
+            assert(packet.payload[0]==0);
+            const uint16_t at=static_cast<uint16_t>(packet.payload[1]|(uint16_t(packet.payload[2])<<7u));
+            assert(at==offset&&packet.payload[3]>=1&&packet.payload[3]<=kCompanionTextChunk);
+            assert(!std::memcmp(packet.payload.data()+4,phrase+offset,packet.payload[3]));
+            offset+=packet.payload[3];++chunks;
+            controller.dispatch({ActionType::SetControl,0,127});
+            controller.dispatch({ActionType::NoteOn,60,100});
+            assert(!controller.popMidi(unexpected));
+        } else {
+            assert(packet.op==CompanionOp::TextCommit&&packet.payload[0]==0);
+            const uint16_t total=static_cast<uint16_t>(packet.payload[1]|(uint16_t(packet.payload[2])<<7u));
+            assert(total==std::strlen(phrase)&&offset==total);committed=true;
+        }
+        const auto reply=companionState(state,discover.session,packet.sequence);
+        controller.receive(reply.data.data(),reply.size);
+    }
+    assert(chunks==(std::strlen(phrase)+kCompanionTextChunk-1)/kCompanionTextChunk);
+    assert(std::strstr(controller.model().notice,"applied")!=nullptr);
+
+    controller.dispatch({ActionType::SpeechSubmit});
+    assert(controller.popMidi(message));controller.didSend(message);
+    CompanionPacket packet;assert(decodeCompanion(message.data.data(),message.size,packet)&&packet.op==CompanionOp::Panic);
+    auto ok=companionState(state,discover.session,packet.sequence);controller.receive(ok.data.data(),ok.size);
+    assert(controller.popMidi(message));controller.didSend(message);
+    assert(decodeCompanion(message.data.data(),message.size,packet)&&packet.op==CompanionOp::TextChunk);
+    CompanionPacket busy;busy.op=CompanionOp::Error;busy.session=discover.session;busy.sequence=packet.sequence;
+    busy.size=1;busy.payload[0]=static_cast<uint8_t>(CompanionError::QueueFull);
+    const auto busyMessage=encodeCompanion(busy);controller.receive(busyMessage.data.data(),busyMessage.size);
+    assert(std::strstr(controller.model().notice,"queue full")!=nullptr&&controller.model().companionReady);
+    assert(controller.popMidi(message));assert(decodeCompanion(message.data.data(),message.size,packet)&&packet.op==CompanionOp::Panic);
+    controller.didSend(message);ok=companionState(state,discover.session,packet.sequence);controller.receive(ok.data.data(),ok.size);
+    assert(!controller.popMidi(message));
+
+    controller.dispatch({ActionType::SpeechToggleMode});
+    for(const char ch:"M AE1 SH IY N")if(ch)controller.dispatch({ActionType::SpeechKey,static_cast<int16_t>(ch)});
+    assert(controller.model().speechMode==1);
+    controller.dispatch({ActionType::SpeechSubmit});
+    assert(controller.popMidi(message));controller.didSend(message);
+    assert(decodeCompanion(message.data.data(),message.size,packet)&&packet.op==CompanionOp::Panic);
+    ok=companionState(state,discover.session,packet.sequence);controller.receive(ok.data.data(),ok.size);
+    assert(controller.popMidi(message));controller.didSend(message);
+    CompanionPacket phonetic;assert(decodeCompanion(message.data.data(),message.size,phonetic));
+    assert(phonetic.op==CompanionOp::TextChunk&&phonetic.payload[0]==1);
+}
 void boundsAndHonestReadback() {
     Rig rig; rig.connect("zaaggenz-native");
     rig.controller.dispatch({fm1::ActionType::NoteDelta,127});
@@ -117,6 +198,6 @@ void boundsAndHonestReadback() {
 }
 }
 int main() {
-    negotiatedAndUnavailable(); rapidInputAndBarriers(); releaseAndReconnect(); boundsAndHonestReadback();
-    std::puts("companion controller: identity gates, 100000 XY samples, event ordering, panic, reconnect, bounds PASS");
+    negotiatedAndUnavailable(); rapidInputAndBarriers(); releaseAndReconnect(); speechSubmission(); boundsAndHonestReadback();
+    std::puts("companion controller: identity gates, speech chunks, 100000 XY samples, ordering, panic, reconnect, bounds PASS");
 }

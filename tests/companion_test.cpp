@@ -36,7 +36,7 @@ CompanionSnapshot stateFor(CompanionInstrument instrument) {
 }
 void profiles() {
     assert(!companionProfileFor(nullptr) && !companionProfileFor("sloop") && !companionProfileFor(CompanionInstrument::Unknown));
-    for (auto instrument : {CompanionInstrument::ZaaggenZ, CompanionInstrument::Xenoresonator}) {
+    for (auto instrument : {CompanionInstrument::ZaaggenZ, CompanionInstrument::Xenoresonator, CompanionInstrument::Grimoire, CompanionInstrument::Voxform, CompanionInstrument::Glossolalia}) {
         const auto* p = companionProfileFor(instrument);
         assert(p && validateCompanionProfile(*p));
         assert(!p->physicalMidiVerified);
@@ -56,7 +56,9 @@ void profiles() {
         invalid=*p; invalid.parameters[1].id=invalid.parameters[0].id; assert(!validateCompanionProfile(invalid));
         invalid=*p; invalid.parameters[1].cc=invalid.parameters[0].cc; assert(!validateCompanionProfile(invalid));
         invalid=*p; invalid.parameters[0].maximum=-1; assert(!validateCompanionProfile(invalid));
-        invalid=*p; invalid.parameters[3].choiceCount=33; assert(!validateCompanionProfile(invalid));
+        for(std::size_t i=0;i<8;++i) if((p->parameterMask&(1u<<i))&&p->parameters[i].kind==ParameterKind::Enumeration) {
+            invalid=*p;invalid.parameters[i].choiceCount=33;assert(!validateCompanionProfile(invalid));break;
+        }
         invalid=*p; invalid.noteMaximum=255; assert(!validateCompanionProfile(invalid));
         invalid=*p; invalid.presetCount=33; assert(!validateCompanionProfile(invalid));
     }
@@ -93,6 +95,35 @@ void malformed() {
     invalid=packet; invalid.payload[12]=4; assert(!parseCompanionState(invalid,parsed));
     invalid=packet; invalid.payload[13]=7; assert(!parseCompanionState(invalid,parsed));
     invalid=packet; invalid.payload[1]=2; assert(!parseCompanionState(invalid,parsed));
+}
+void speechCodec() {
+    CompanionSession session;
+    assert(!session.textChunk(0,0,"HELLO",5).size && !session.textCommit(0,5).size);
+    ready(session,CompanionInstrument::Voxform,51,0);
+    auto chunk=session.textChunk(0,0,"HELLO MACHINE VOICE",19);
+    auto packet=decoded(chunk);
+    assert(packet.op==CompanionOp::TextChunk && packet.size==23 && packet.payload[0]==0 &&
+           packet.payload[1]==0 && packet.payload[2]==0 && packet.payload[3]==19);
+    assert(!std::memcmp(packet.payload.data()+4,"HELLO MACHINE VOICE",19));
+    auto second=session.textChunk(0,19," AGAIN",6);
+    packet=decoded(second);
+    assert(packet.payload[1]==19 && packet.payload[2]==0 && packet.payload[3]==6);
+    auto commit=session.textCommit(0,25); packet=decoded(commit);
+    assert(packet.op==CompanionOp::TextCommit && packet.size==3 && packet.payload[1]==25);
+    assert(!session.textChunk(2,0,"NO",2).size && !session.textChunk(0,383,"NO",2).size &&
+           !session.textChunk(0,0,"\n",1).size && !session.textCommit(0,0).size &&
+           !session.textCommit(1,kCompanionTextMax+1).size);
+    auto malformed=chunk; malformed.data[17]=20; CompanionPacket target;
+    assert(!decodeCompanion(malformed.data.data(),malformed.size,target));
+    ready(session,CompanionInstrument::Xenoresonator,52,0);
+    assert(!session.textChunk(0,0,"NO",2).size && !session.textCommit(0,2).size);
+    ready(session,CompanionInstrument::Glossolalia,53,0);
+    auto phon=session.textChunk(1,0,"M AE1 SH IY N",13);
+    assert(decoded(phon).payload[0]==1);
+    auto end=session.textCommit(1,13); const auto endPacket=decoded(end);
+    CompanionPacket error;error.op=CompanionOp::Error;error.session=53;
+    error.sequence=endPacket.sequence;error.size=1;error.payload[0]=static_cast<uint8_t>(CompanionError::QueueFull);
+    assert(!receive(session,encodeCompanion(error),1) && session.ready());
 }
 void sessions() {
     CompanionSession session;
@@ -240,6 +271,6 @@ void independentRelease() {
 }
 }
 int main() {
-    profiles(); malformed(); sessions(); negotiationAndWrap(); endpointRetirement(); independentRelease();
+    profiles(); malformed(); speechCodec(); sessions(); negotiationAndWrap(); endpointRetirement(); independentRelease();
     std::cout << "companion metadata, codec, negotiation, session, freshness and wrap tests passed\n";
 }
