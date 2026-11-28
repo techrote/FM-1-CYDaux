@@ -150,11 +150,19 @@ remains necessary.
 
 For speech profiles, TextChunk carries mode, 14-bit offset, byte count and 1..43
 printable ASCII bytes; TextCommit carries mode and the 14-bit total length. The
-editor is bounded to 384 bytes. The controller computes the complete set of
-chunks plus commit before enqueueing any of them and refuses local submission if
-the entire transaction will not fit. Endpoint error 7 means QueueFull: the
-command was not applied, the session remains valid, and the UI reports pressure
-instead of pretending the phrase changed.
+editor is bounded to 384 bytes. A submission snapshots the editor text, clears
+older queued mutations, and starts with Panic so replacement/cancellation and
+partial target staging have one explicit boundary. The controller then permits
+exactly one speech mutation on the wire at a time: each TextChunk is admitted
+only after the matching State response for the previous step, and TextCommit is
+sent only after the final chunk acknowledgement. This is required by the pinned
+FM-1 platform's single assembled-SysEx application slot; it also makes applied
+state, ordering and failure attribution explicit instead of depending on USB
+spacing. Parameter/note/preset mutations and automatic state polling are held
+while the bounded speech transaction is active; emergency Panic may abort it.
+Timeout, endpoint error, disconnect or session retirement ends the transaction
+without replay. Endpoint error 7 means QueueFull: the command was not applied,
+the session remains valid, the transaction is aborted and Panic is requested.
 
 The 40-message controller queue coalesces only the trailing uninterrupted run of
 parameter mutations. It preserves the admitted packet's sequence, so discarded
