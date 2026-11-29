@@ -1,0 +1,64 @@
+name: CYDAUX speech end-to-end witness
+on:
+  push:
+    branches:
+      - feat/cydaux-009-common-speech-convergence-20261128
+    paths:
+      - 'tests/bridge/speech_target_witness.py'
+      - '.github/workflows/speech-target-witness.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  speech-target:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build actual shared controller
+        run: |
+          cmake -S . -B /tmp/cyd-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/cyd-build --target fm1-simulator -j 2
+      - name: Build and qualify pinned actual FM-1 speech targets
+        run: |
+          git init -q /tmp/vibeware
+          git -C /tmp/vibeware remote add origin https://github.com/techrote/FM-1-VIBEWARE.git
+          git -C /tmp/vibeware fetch --depth=1 origin 7e72c35cdb1b29268d6873d88e94de25f6f7306e
+          git -C /tmp/vibeware checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/vibeware rev-parse HEAD)" = 7e72c35cdb1b29268d6873d88e94de25f6f7306e
+          bash /tmp/vibeware/qualification/tts_target.sh
+      - name: Build pinned qualification-only USB stdio adapter
+        run: |
+          git init -q /tmp/emu
+          git -C /tmp/emu remote add origin https://github.com/joakimeriksson/fm1-emu.git
+          git -C /tmp/emu fetch --depth=1 origin 736aded65c8e2e9d652cf595fca248734483a877
+          git -C /tmp/emu checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/emu rev-parse HEAD)" = 736aded65c8e2e9d652cf595fca248734483a877
+          mkdir -p /tmp/speech-adapter/src
+          cp /tmp/vibeware/platform/companion/bridge_usb_stdio.rs /tmp/speech-adapter/src/main.rs
+          cat > /tmp/speech-adapter/Cargo.toml <<'EOF'
+          [package]
+          name = "speech-adapter"
+          version = "0.1.0"
+          edition = "2021"
+          [dependencies]
+          fm1-soc = { path = "/tmp/emu/crates/fm1-soc" }
+          [profile.release]
+          opt-level = 3
+          EOF
+          rustup run 1.95.0 cargo build --release --offline --manifest-path /tmp/speech-adapter/Cargo.toml
+      - name: Actual shared touch to speech target through authenticated TCP
+        run: |
+          mkdir -p speech-witness
+          cp /tmp/vibeware/tts-target-results/pins.txt speech-witness/target-pins.txt
+          git rev-parse HEAD > speech-witness/cydaux-pin.txt
+          for instrument in voxform glossolalia; do
+            timeout 600 python3 tests/bridge/speech_target_witness.py "$PWD" /tmp/cyd-build/fm1-simulator /tmp/speech-adapter/target/release/speech-adapter "/tmp/vibeware/tts-target-results/$instrument-emulator.xip.bin" "speech-witness/$instrument.json" /tmp/vibeware "$instrument"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cydaux-speech-target-witness
+          path: speech-witness/
+          if-no-files-found: warn
+          retention-days: 14
