@@ -105,8 +105,26 @@ def qualify(mod, sim, output, instrument):
             return connect(True)
 
         connect()
-        state = route.action("parameter 0 100")
-        assert state["controls"][0]["value"] == 100, state
+        # The shared controller canonicalizes normalized requests through the
+        # profile's integer semantic range before transmitting SetParameter.
+        # VOXFORM: 0..254 vowel-space units; GLOSSOLALIA: 1..32 syllables.
+        low, high = (0, 254) if instrument == "voxform" else (1, 32)
+        requested = 100
+        semantic = low + ((high - low) * requested + 63) // 127
+        canonical = ((semantic - low) * 127 + (high - low) // 2) // (high - low)
+        before = len(endpoint.sent)
+        state = route.action(f"parameter 0 {requested}")
+        assert len(endpoint.sent) == before + 1, endpoint.sent[before:]
+        packet = endpoint.sent[-1]
+        reply = endpoint.replies[-1]
+        assert packet[6] == 5 and list(packet[14:-1]) == [0, canonical], packet
+        assert reply[6] == 4 and reply[7:13] == packet[7:13], reply
+        assert reply[14] & 1 and reply[16] == canonical, reply
+        control = state["controls"][0]
+        assert control["origin"] == "device", control
+        assert control["value"] == canonical and control["display"] == str(semantic), control
+        parameter_receipt = {"requested": requested, "canonical": canonical,
+                             "semantic": semantic, "origin": control["origin"]}
         route.action("page mix")
         route.action("tap 233 178")
         type_text(route, TEXT)
@@ -162,7 +180,8 @@ def qualify(mod, sim, output, instrument):
         final = quiet()
         report = {"status": "PASS", "instrument": instrument,
                   "route": "actual shared touchscreen / authenticated TCP / emulated USB / actual FM-1 target",
-                  "physical": "NOT RUN", "text_pcm": text_pcm, "phonetic_pcm": phon_pcm,
+                  "physical": "NOT RUN", "parameter": parameter_receipt,
+                  "text_pcm": text_pcm, "phonetic_pcm": phon_pcm,
                   "panic": panic_tail, "committed_drop": committed_drop,
                   "partial_drop": partial_drop, "no_replay": no_replay,
                   "recovered": recovered, "final_panic": final,
