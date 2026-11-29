@@ -692,6 +692,19 @@ void Controller::applyCompanionState() {
     model_.outputPeak=snapshot.outputPeak;
     model_.telemetryOrigin=origin;
 }
+void Controller::synchronizeNativeAudioClock() {
+    // Do not reset the controller clock, session, notes or sequencer. A
+    // native endpoint replies synchronously; refresh its interval maxima
+    // before the first sample, and align subsequent polls to that boundary.
+    if (model_.transport!=TransportKind::Native ||
+        model_.connection!=ConnectionState::Connected ||
+        !companionProfile() || !companion_.ready() ||
+        companion_.pending() || speechTransactionActive() ||
+        count_>=kQueueSize) return;
+    const auto request=companion_.requestState(now_);
+    if (request.size && enqueue(request)) lastCompanionPoll_=now_;
+    else companion_.cancelPending();
+}
 void Controller::tick(uint32_t ms) {
     now_=ms;
     if (companionProfile() && model_.connection==ConnectionState::Connected) {

@@ -155,6 +155,12 @@ class Simulator {
       }else if(name=="audio-clock") {
         std::string mode;stream>>mode;
         if(mode!="on"&&mode!="off")throw std::runtime_error("audio-clock expects on or off");
+        const bool starting=mode=="on"&&!sampleClock_;
+        if(starting&&nativeConnected_&&!chronoMode_&&!ecoMode_){
+          settle();
+          controller_.synchronizeNativeAudioClock();
+          settle();
+        }
         sampleClock_=mode=="on";sampleRemainder_=0;
         if(!sampleClock_){if(chronoMode_||ecoMode_)stopChrono();else{ui_.cancelTouch();controller_.dispatch({fm1::ActionType::Panic});}}
       }else if(name=="audio") {

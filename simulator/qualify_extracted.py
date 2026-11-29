@@ -21,6 +21,7 @@ import zipfile
 from package_contract import require_audio_rates, require_frame
 from picker_witness import picker_witness, editor_resume_witness
 from transition_matrix import transition_matrix
+from frame_phase_witness import frame_phase_witness
 
 
 def verify_hashes(directory: Path) -> dict:
@@ -252,7 +253,10 @@ def main():
         receipt=evaluate(directory,args.standalone)
         if not args.standalone:
             suffix = ".exe" if os.name == "nt" else ""
-            receipt["transition_matrix"] = transition_matrix(directory / ("fm1-simulator" + suffix))
+            binary = directory / ("fm1-simulator" + suffix)
+            receipt["transition_matrix"] = transition_matrix(binary)
+            phase_dir = args.output.parent / "frame-phase" if args.output else root / "frame-phase"
+            receipt["frame_phase"] = frame_phase_witness(binary, phase_dir)
         require_audio_rates(manifest, receipt["instruments"])
         receipt["source_commit"]=manifest["source_commit"]
         receipt["archive_sha256"]=hashlib.sha256(archive.read_bytes()).hexdigest()

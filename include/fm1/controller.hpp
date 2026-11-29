@@ -11,6 +11,8 @@ public:
     const UiModel& model() const { return model_; }
     void dispatch(UiAction);
     void tick(uint32_t milliseconds);
+    // Native evaluator only: start a fresh telemetry interval at the sample-clock boundary.
+    void synchronizeNativeAudioClock();
     void receive(const uint8_t*, std::size_t);
     bool popMidi(MidiMessage&);
     void didSend(const MidiMessage&);
