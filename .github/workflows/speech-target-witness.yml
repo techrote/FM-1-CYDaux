@@ -3,8 +3,15 @@ on:
   push:
     branches:
       - feat/cydaux-009-common-speech-convergence-20261128
+      - feat/cydaux-009-closure-delivery-20261129
     paths:
-      - 'tests/bridge/speech_target_witness.py'
+      - 'CMakeLists.txt'
+      - 'src/**'
+      - 'include/**'
+      - 'simulator/**'
+      - 'third_party/**'
+      - 'bridge/**'
+      - 'tests/bridge/**'
       - '.github/workflows/speech-target-witness.yml'
   workflow_dispatch:
 permissions:
