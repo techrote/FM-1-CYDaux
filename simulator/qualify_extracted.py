@@ -20,6 +20,7 @@ import zipfile
 
 from package_contract import require_audio_rates, require_frame
 from picker_witness import picker_witness, editor_resume_witness
+from transition_matrix import transition_matrix
 
 
 def verify_hashes(directory: Path) -> dict:
@@ -249,6 +250,9 @@ def main():
             (directory/"fm1-simulator").chmod(0o755)
         manifest=verify_hashes(directory)
         receipt=evaluate(directory,args.standalone)
+        if not args.standalone:
+            suffix = ".exe" if os.name == "nt" else ""
+            receipt["transition_matrix"] = transition_matrix(directory / ("fm1-simulator" + suffix))
         require_audio_rates(manifest, receipt["instruments"])
         receipt["source_commit"]=manifest["source_commit"]
         receipt["archive_sha256"]=hashlib.sha256(archive.read_bytes()).hexdigest()

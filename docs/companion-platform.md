@@ -5,8 +5,9 @@ This implementation extends PR #1 at
 the new profile/session layer and musical pages use the same renderer and touch
 capture on ESP32 and desktop. The native evaluator controls actual portable
 ZaaggenZ, Xenoresonator and Grimoire engines and plays their PCM. Chronomorph
-uses the same desktop renderer primitives, HTTP process and PCM lifecycle in a
-separate native-only editor, not an ESP32 or CY1 profile.
+and Ecophon use the same desktop renderer primitives, HTTP process and PCM lifecycle in
+separate native-only editors, not ESP32 or CY1 profiles. The shared firmware registry
+contains nine profiles; these two local editors are additional simulator modes.
 
 ## Implemented architecture
 
@@ -37,10 +38,18 @@ full-frame renderer are compared byte for byte in `strip_renderer_test`.
 | `xenoresonator-native` | CY1 endpoint around actual VIBEWARE Xenoresonator | Excitation, damping, coupling, four materials/presets, notes, six modal-state peaks and PCM peak | Native host execution; separate target integration must carry its own emulator/hardware receipt |
 
 | `grimoire-native` | CY1 endpoint around actual Orbit Gate core | Pitch/material XY, three presets, two envelope/energy peaks, PCM and labelled local orbit model | Native host execution only; no FM-1 CY1 endpoint or physical proof |
-| `voxform-native` | VIBEWARE TTS-002 CY1 endpoint, source `fa98e104325ffb140e8a896c53fe45aa2799d61f` | Touch text/phoneme entry, four phrase banks, vowel-space/articulation/rate/whisper/tilt, note triggering, panic and applied state | Software contract/target evidence only; no physical FM-1 or CYD timing claim |
-| `glossolalia-native` | VIBEWARE TTS-002 CY1 endpoint, source `fa98e104325ffb140e8a896c53fe45aa2799d61f` | Generative/text/phonetic modes, syllables, complexity, mutation, density, BPM, scale, seed, phonetic inventory, panic and applied state | Software contract/target evidence only; no physical FM-1 or CYD timing claim |
+| `voxform-native` | VIBEWARE TTS-002 CY1 endpoint, source `7e72c35cdb1b29268d6873d88e94de25f6f7306e` | Touch text/phoneme entry, four phrase banks, vowel-space/articulation/rate/whisper/tilt, note triggering, panic and applied state | Software contract/target evidence only; no physical FM-1 or CYD timing claim |
+| `glossolalia-native` | VIBEWARE TTS-002 CY1 endpoint, source `7e72c35cdb1b29268d6873d88e94de25f6f7306e` | Generative/text/phonetic modes, syllables, complexity, mutation, density, BPM, scale, seed, phonetic inventory, panic and applied state | Software contract/target evidence only; no physical FM-1 or CYD timing claim |
 
 | Chronomorph native editor | Local bounded adapter in the shared simulator | Three full 16-bit patterns, lane lengths, clocks, tempo/warp/variation, scenes, start/stop/reset | Native host only; no CY1, MIDI or FM-1 pattern transport claimed |
+| Ecophon native editor | Local bounded adapter in the shared simulator | Fertility/pressure XY, sharing, freeze, presets, Habitat Arc, actual local resource and agent state | Native host only; no CY1, MIDI or FM-1 telemetry claimed |
+
+The frozen companion `658163f224cff8dc0a01e1ce18d115770328f74a` and speech
+target `7e72c35cdb1b29268d6873d88e94de25f6f7306e` passed the [author end-to-end
+virtual speech workflow](https://github.com/techrote/FM-1-CYDaux/actions/runs/46213570476)
+for both VOXFORM and GLOSSOLALIA. This verifies the shared controller/TCP/emulated
+USB/actual FM-1 firmware route, not native local speech synthesis, physical timing
+or independent acceptance.
 
 Tier 1 is the verified MIDI subset of each legacy profile. Tier 2 is actual
 negotiated identity, parameter/preset mutations and state reconciliation in the
