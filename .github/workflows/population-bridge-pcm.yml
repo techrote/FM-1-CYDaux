@@ -1,0 +1,53 @@
+name: Population bridge actual-core cutoff witness
+on:
+  pull_request:
+    paths:
+      - 'tools/population_pcm_bridge_witness.py'
+      - '.github/workflows/population-bridge-pcm.yml'
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Acquire exact PLATFORM successor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: d8c3b070f6b19e30c7d1986d62ef0e85abfd46f7
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/techrote/FM-1-VIBEWARE.git.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          export GIT_TERMINAL_PROMPT=0
+          unset auth GH_TOKEN
+          git init -q "$RUNNER_TEMP/population"
+          git -C "$RUNNER_TEMP/population" remote add origin https://github.com/techrote/FM-1-VIBEWARE.git
+          git -C "$RUNNER_TEMP/population" fetch --depth=1 origin "$TARGET"
+          git -C "$RUNNER_TEMP/population" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/population" rev-parse HEAD)" = "$TARGET"
+      - name: Execute paired native actual-core cutoff and PCM
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          mkdir evidence
+          for cc in gcc clang; do
+            python tools/population_pcm_bridge_witness.py "$RUNNER_TEMP/population" --cc "$cc" | tee "evidence/$cc.json"
+          done
+          cmp evidence/gcc.json evidence/clang.json
+          git rev-parse HEAD > evidence/source-revision.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: population-bridge-native-pcm
+          path: evidence/
+          if-no-files-found: warn
