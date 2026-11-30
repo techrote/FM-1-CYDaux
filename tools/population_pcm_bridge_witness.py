@@ -21,13 +21,13 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "7af0876671ad4b3cc718416c2408db82f7a0dd42",
+    "instruments/tts_population/fm1_app.h": "28d23eb70b1bfb91005a02c248a12371010b5a31",
     "platform/companion/population_endpoint.h": "4c52d507ce319dd6956c33e870cb64f805ca44c7",
     "platform/companion/population_receipt.h": "dd58e34ebaad916af87becd36495ff8d03f6e3bc",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "f5abe01d2fae7266b72fed07cfd9136a65087020"
+REV = "c6bbc6203b9dd00c375e29e128491739c53e2183"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -57,6 +57,11 @@ void render(int32_t *out,uint32_t n){app_audio(out,n);}
 /* Test-only native foreground calls. These are NOT decoded from TCP or MIDI. */
 uint32_t typed_begin(void){return population_companion_begin();}
 int typed_end(uint32_t token){return population_companion_end(token);}
+int typed_rate(uint32_t token,unsigned value){return population_companion_parameter(token,POP_RATE,value);}
+void parameter_snapshot(uint32_t *out){
+    uint32_t v[]={wanted.version,slot,wr,wanted.controls.rate,wanted.mute};
+    memcpy(out,v,sizeof v);
+}
 int typed_submit(uint32_t token,uint16_t revision){
 #ifdef POP_HERALD
     ShEvent e={SH_VERSION,1,SH_CONFLICT,2,1,revision,0};
@@ -125,6 +130,10 @@ class AudioEndpoint(Endpoint):
         self.lib.typed_begin.restype = ctypes.c_uint32
         self.lib.typed_end.argtypes = [ctypes.c_uint32]
         self.lib.typed_end.restype = ctypes.c_int
+        self.lib.typed_rate.argtypes = [ctypes.c_uint32, ctypes.c_uint]
+        self.lib.typed_rate.restype = ctypes.c_int
+        self.lib.parameter_snapshot.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
+        self.lib.parameter_snapshot.restype = None
         self.lib.typed_submit.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
         self.lib.typed_submit.restype = ctypes.c_int
         self.lib.render.argtypes = [ctypes.POINTER(ctypes.c_int32), ctypes.c_uint32]
@@ -138,6 +147,11 @@ class AudioEndpoint(Endpoint):
         values = (ctypes.c_uint32 * len(KEYS))()
         self.lib.snapshot(values)
         return dict(zip(KEYS, values))
+
+    def parameter_state(self):
+        v = (ctypes.c_uint32 * 5)()
+        self.lib.parameter_snapshot(v)
+        return dict(zip(("version", "slot", "wr", "rate", "mute"), v))
 
     def receipt(self):
         v = (ctypes.c_uint32 * len(RECEIPT_KEYS))()
@@ -401,6 +415,75 @@ def exercise(endpoint, herald):
               "legacy global panic must not falsify historical origin")
         check(lib.typed_end(c) == 1, "explicit typed end remains separate")
         record("legacy global panic with mixed origin history", pcm)
+        # Cross-route parameter ownership: native calls are a test-only seam,
+        # CC18 arrives via the actual legacy TCP bridge. This is not typed wire.
+        connect()
+        d = lib.typed_begin()
+        check(d > c, "new parameter generation")
+        check(endpoint.pcm(1)["nonzero"] == 0, "initial muted boundary")
+        base = endpoint.receipt()
+        state = endpoint.parameter_state()
+        for token, value in ((0,150),(c,150),(d,49),(d,201),(d,256)):
+            check(lib.typed_rate(token,value) == 0
+                  and endpoint.parameter_state() == state
+                  and endpoint.receipt() == base, "invalid/stale native rate side effect")
+        check(lib.typed_rate(d,150) == 1, "native rate admission")
+        check(endpoint.parameter_state()["rate"] == 150, "native desired rate")
+        batch((0xb0,18,127))
+        check(endpoint.parameter_state()["rate"] == 200, "actual TCP rate max")
+        check(lib.typed_rate(d,175) == 1, "native rate after TCP")
+        check(endpoint.parameter_state()["rate"] == 175
+              and endpoint.parameter_state()["wr"] == state["wr"]
+              and endpoint.parameter_state()["mute"] == 1
+              and endpoint.receipt() == base, "mixed commands fabricated audio or event")
+        pcm = endpoint.pcm(4)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] == 0 and r["rate"] == 175 and r["muted"]
+              and r["event_id"] == base["event_id"]
+              and r["command_version"] == endpoint.parameter_state()["version"],
+              "muted mixed-route last command not applied")
+        record("muted native/TCP/native rate order", pcm)
+
+        check(lib.typed_submit(d,16387) == 1, "new typed speech")
+        pcm = endpoint.pcm(4)
+        base = endpoint.receipt()
+        check(pcm["nonzero"] > 64 and base["active_origin"] == d, "typed speech before mixed controls")
+        check(lib.typed_rate(d,160) == 1, "active native rate")
+        batch((0xb0,18,0))
+        check(endpoint.parameter_state()["rate"] == 50
+              and endpoint.receipt() == base, "active TCP rate not deferred")
+        pcm = endpoint.pcm(4)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] > 64 and r["rate"] == 50
+              and r["event_id"] == base["event_id"] and r["event_version"] == base["event_version"]
+              and r["active_origin"] == d
+              and r["command_version"] == endpoint.parameter_state()["version"],
+              "active mixed-route TCP last writer or event identity")
+        record("active typed speech / TCP rate last writer", pcm)
+        check(lib.typed_rate(d,180) == 1, "native rate before CC-only loss")
+        before = len(endpoint.sent)
+        drop()
+        check(len(endpoint.sent) == before and endpoint.receipt() == r,
+              "CC-only drop fabricated receipt or panic")
+        pcm = endpoint.pcm(4)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] > 64 and r["rate"] == 180 and r["active_origin"] == d
+              and r["event_id"] == base["event_id"], "CC-only loss discarded live native control")
+        record("CC-only loss preserves pending native rate", pcm)
+        check(lib.typed_end(d) == 1, "retire parameter generation")
+        connect()
+        batch((0xb0,18,127))
+        state = endpoint.parameter_state()
+        check(lib.typed_rate(d,100) == 0 and endpoint.parameter_state() == state
+              and endpoint.receipt() == r, "retired native token overwrote fresh TCP rate")
+        pcm = endpoint.pcm(4)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] == 0 and r["rate"] == 200 and r["active_origin"] == 0
+              and r["event_id"] == base["event_id"] and r["event_origin"] == d
+              and r["command_version"] == endpoint.parameter_state()["version"],
+              "retired typed speech or fresh TCP rate incorrect")
+        record("fresh TCP rate survives stale native generation", pcm)
+        drop()
         return {"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
     finally:
