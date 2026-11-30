@@ -1,4 +1,4 @@
-name: Population bridge actual-core cutoff witness
+name: Population bridge actual-core receipt witness
 on:
   pull_request:
     paths:
@@ -18,7 +18,7 @@ jobs:
       - name: Acquire exact PLATFORM successor
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: d8c3b070f6b19e30c7d1986d62ef0e85abfd46f7
+          TARGET: 81c528a3ded2a0cd0a6b89cb21ae013ac6e555aa
         run: |
           set -euo pipefail
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
@@ -33,7 +33,7 @@ jobs:
           git -C "$RUNNER_TEMP/population" fetch --depth=1 origin "$TARGET"
           git -C "$RUNNER_TEMP/population" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/population" rev-parse HEAD)" = "$TARGET"
-      - name: Execute paired native actual-core cutoff and PCM
+      - name: Execute paired native actual-core receipt, cutoff and PCM
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: |
