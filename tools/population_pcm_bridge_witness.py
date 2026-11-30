@@ -1,5 +1,5 @@
 """Real TCP bridge + exact #58 standalone foreground/FIFO/audio on a native host.
-Actual native canonical and audio-owned receipt readback.\nNo USB, UI, registered profiles, CY1, target timing or independent QA claim.
+Actual native canonical/audio receipts and mixed local typed-origin/legacy TCP fault witness.\nNo USB, UI, registered profiles, CY1, target timing or independent QA claim.
 Run: python tools/population_pcm_bridge_witness.py /path/to/VIBEWARE --cc gcc
 """
 import argparse
@@ -21,17 +21,19 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "6d5e3b7ce66a123e2b2890fbb879d9b53f7fa56e",
+    "instruments/tts_population/fm1_app.h": "7af0876671ad4b3cc718416c2408db82f7a0dd42",
     "platform/companion/population_endpoint.h": "4c52d507ce319dd6956c33e870cb64f805ca44c7",
-    "platform/companion/population_receipt.h": "34377b0c5539f5ab612b879b7f3094b015e8d8e4",
+    "platform/companion/population_receipt.h": "dd58e34ebaad916af87becd36495ff8d03f6e3bc",
+    "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "81c528a3ded2a0cd0a6b89cb21ae013ac6e555aa"
+REV = "f5abe01d2fae7266b72fed07cfd9136a65087020"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
 #include "population_endpoint.h"
 #include "population_receipt.h"
+#include "population_origin.h"
 #include "rate.h"
 /* Only sequential foreground/audio calls on the host. No timing/ISR claim. */
 #define RING_PUBLISH() ((void)0)
@@ -52,6 +54,22 @@ void input(uint8_t a,uint8_t b,uint8_t c){
 #include "ingress.inc"
 }
 void render(int32_t *out,uint32_t n){app_audio(out,n);}
+/* Test-only native foreground calls. These are NOT decoded from TCP or MIDI. */
+uint32_t typed_begin(void){return population_companion_begin();}
+int typed_end(uint32_t token){return population_companion_end(token);}
+int typed_submit(uint32_t token,uint16_t revision){
+#ifdef POP_HERALD
+    ShEvent e={SH_VERSION,1,SH_CONFLICT,2,1,revision,0};
+    ShPolicy p={SH_ABSTRACT,60,100,0,0};
+    return population_submit_herald(token,&e,&p,60);
+#else
+    (void)revision;
+    vf_plan p;
+    if(vf_plan_phonemes(&p,"AA1 IY2 UW1")!=0)return POP_REFUSED;
+    CvControls c=wanted.controls;c.pitch=60;
+    return population_submit_chimera(token,&p,c,60);
+#endif
+}
 /* Named native fields only, not a wire ABI. */
 int receipt_snapshot(uint32_t *out){
     PopAppliedReceipt r;
@@ -60,7 +78,7 @@ int receipt_snapshot(uint32_t *out){
         r.panic_serial,r.pending,r.active,r.owner,r.muted,
         r.event.version,r.event.source,r.event.kind,r.event.urgency,r.event.certainty,
         r.event.revision,r.event.reference,r.controls.pitch,r.controls.rate,
-        r.controls.formant,r.controls.identity,r.controls.breath,r.controls.effort,r.controls.roughness};
+        r.controls.formant,r.controls.identity,r.controls.breath,r.controls.effort,r.controls.roughness,r.event_origin,r.active_origin};
     memcpy(out,v,sizeof v);return 1;
 }
 int canonical_snapshot(unsigned source_index,uint32_t *out){
@@ -91,7 +109,7 @@ KEYS = "wr rd overflow event_id applied_event serial applied_serial active owner
 
 RECEIPT_KEYS = ("event_valid event_id event_version command_version panic_serial pending active owner muted "
                 "version source kind urgency certainty revision reference pitch rate formant identity "
-                "breath effort roughness").split()
+                "breath effort roughness event_origin active_origin").split()
 CANONICAL_KEYS = "active version source kind urgency certainty revision reference".split()
 
 
@@ -103,6 +121,12 @@ class AudioEndpoint(Endpoint):
         self.lib.init.argtypes = []
         self.lib.init.restype = None
         self.lib.init()
+        self.lib.typed_begin.argtypes = []
+        self.lib.typed_begin.restype = ctypes.c_uint32
+        self.lib.typed_end.argtypes = [ctypes.c_uint32]
+        self.lib.typed_end.restype = ctypes.c_int
+        self.lib.typed_submit.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
+        self.lib.typed_submit.restype = ctypes.c_int
         self.lib.render.argtypes = [ctypes.POINTER(ctypes.c_int32), ctypes.c_uint32]
         self.lib.render.restype = None
         self.lib.receipt_snapshot.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
@@ -296,6 +320,87 @@ def exercise(endpoint, herald):
         if not herald:
             check(after["identity"] == 200 and after["pitch"] == 64, "actual Chimera control readback")
         record("fresh audio after muted control", pcm)
+
+        # Deliberately combine actual legacy TCP ingress with the direct native
+        # typed seam. No claim that the bridge binds a typed token on the wire.
+        drop()
+        check(endpoint.pcm(4)["nonzero"] == 0, "legacy release silence")
+        connect()
+        lib = endpoint.lib
+        a = lib.typed_begin()
+        check(a != 0 and lib.typed_begin() == 0, "single live native generation")
+        check(lib.typed_submit(a, 16384) == 1, "native typed admission")
+        pcm = endpoint.pcm(4)
+        typed = endpoint.receipt()
+        check(pcm["nonzero"] > 64 and typed["active_origin"] == a
+              and typed["event_origin"] == a, "native typed audio receipt")
+        if herald:
+            check(typed["revision"] == 16384, "full-width typed revision")
+        # CC-only TCP connection has no legacy note ownership. Its disconnect
+        # must not global-panic the independently active typed origin.
+        batch((0xb0,17,75))
+        before = len(endpoint.sent)
+        drop()
+        check(len(endpoint.sent) == before, "CC-only drop emitted legacy panic")
+        pcm = endpoint.pcm(4)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] > 64 and r["active_origin"] == a
+              and r["event_id"] == typed["event_id"]
+              and r["panic_serial"] == typed["panic_serial"],
+              "CC-only TCP loss disturbed typed speech")
+        record("CC-only TCP loss preserves typed origin", pcm)
+        check(lib.typed_end(a) == 1 and lib.typed_end(a) == 0, "native end once")
+        before_state = endpoint.state()
+        before_canonical = endpoint.canonical(1)
+        check(lib.typed_submit(a, 16385) == 0
+              and endpoint.state() == before_state
+              and endpoint.canonical(1) == before_canonical, "stale typed origin mutated state")
+        pcm = endpoint.pcm(4)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] == 0 and r["event_origin"] == a
+              and r["active_origin"] == 0 and r["active"] == 0,
+              "typed retirement must clear live but retain historical origin")
+        record("typed retirement and stale token refusal", pcm)
+
+        # Retire queued typed generation B; put an actual TCP note and fresh
+        # typed generation C behind it before any audio boundary.
+        b = lib.typed_begin()
+        check(b > a and lib.typed_submit(b, 16385) == 1, "old queued typed event")
+        check(lib.typed_end(b) == 1, "retire queued generation")
+        c = lib.typed_begin()
+        check(c > b and lib.typed_end(b) == 0, "new token cannot be retired by old")
+        connect()
+        old_id = endpoint.state()["event_id"]
+        batch(note(62)) # Herald source 2; not the direct typed source 1.
+        legacy_id = endpoint.state()["event_id"]
+        check(legacy_id == old_id + 1, "actual TCP note not admitted")
+        check(lib.typed_submit(c, 16386) == 1, "fresh typed event")
+        fresh_id = endpoint.state()["event_id"]
+        check(fresh_id == legacy_id + 1, "typed admission identity")
+        pcm = endpoint.pcm(1)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] > 0 and r["event_id"] == legacy_id
+              and r["event_origin"] == 0 and r["pending"] == 1,
+              "old typed event not discarded before legacy audio")
+        record("retired typed FIFO skips to actual TCP note", pcm)
+        pcm = endpoint.pcm(4)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] > 64 and r["event_id"] == fresh_id
+              and r["event_origin"] == c and r["active_origin"] == c
+              and r["pending"] == 0, "fresh typed FIFO ordering")
+        if herald:
+            check(r["revision"] == 16386, "fresh full-width event receipt")
+        record("fresh typed generation follows legacy note", pcm)
+        # Legacy note-owning disconnect retains global panic semantics. It is
+        # intentionally not the selective native typed-generation end API.
+        drop()
+        pcm = endpoint.pcm(4)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] == 0 and r["muted"] and r["active_origin"] == 0
+              and r["event_origin"] == c and r["event_id"] == fresh_id,
+              "legacy global panic must not falsify historical origin")
+        check(lib.typed_end(c) == 1, "explicit typed end remains separate")
+        record("legacy global panic with mixed origin history", pcm)
         return {"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
     finally:
@@ -336,7 +441,7 @@ def main():
         check(results[0]["cases"][0]["pcm"]["sha256"] != results[1]["cases"][0]["pcm"]["sha256"],
               "instrument audio alias")
         print(json.dumps({"target_revision":REV,"target_blobs":TARGET,"bridge_blobs":PINS,
-                          "scope":"localhost TCP and actual native foreground/FIFO/PCM; no USB/CY1/UI/ISR",
+                          "scope":"localhost TCP legacy MIDI plus direct native typed fixture; actual foreground/FIFO/PCM; no typed wire binding/USB/CY1/UI/ISR",
                           "results":results},sort_keys=True,indent=2))
 
 
