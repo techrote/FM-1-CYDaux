@@ -21,13 +21,13 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "d1e1672226b615538bda36f250d132ddc10a06eb",
+    "instruments/tts_population/fm1_app.h": "8a24848fede86462820d21c95618db3e5b19c7e1",
     "platform/companion/population_endpoint.h": "5a96a97702c3fdbfea83975ff7e12e509d07f041",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "ac543591cac9bb049c81d785cf474873b86c52eb"
+REV = "de2c5ba068b1969dcb64ea82cc902b3109836dff"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -85,6 +85,12 @@ int typed_policy(uint32_t token,uint16_t revision,unsigned style,unsigned pitch,
 #else
 int typed_text(uint32_t token,unsigned mode,const char *data,size_t length,unsigned note){
     return population_companion_submit_text(token,mode,data,length,note);
+}
+int typed_chunk(uint32_t token,unsigned mode,size_t offset,const char *data,size_t length){
+    return population_companion_text_chunk(token,mode,offset,data,length);
+}
+int typed_commit(uint32_t token,unsigned mode,size_t total,unsigned note){
+    return population_companion_text_commit(token,mode,total,note);
 }
 #endif
 int typed_submit(uint32_t token,uint16_t revision){
@@ -182,6 +188,11 @@ class AudioEndpoint(Endpoint):
         if hasattr(self.lib, "typed_text"):
             self.lib.typed_text.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
             self.lib.typed_text.restype = ctypes.c_int
+            self.lib.typed_chunk.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.c_size_t,
+                                             ctypes.c_void_p, ctypes.c_size_t]
+            self.lib.typed_chunk.restype = ctypes.c_int
+            self.lib.typed_commit.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.c_size_t, ctypes.c_uint]
+            self.lib.typed_commit.restype = ctypes.c_int
         if hasattr(self.lib, "typed_policy"):
             self.lib.typed_policy.argtypes = [ctypes.c_uint32, ctypes.c_uint16,
                 ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
@@ -890,6 +901,110 @@ def exercise(endpoint, herald):
             check(submit_text(j,0,b"hello",60) == 0 and panic_snapshot() == before,
                   "retired text lease changed state")
             record("text exchange disconnect and retired lease refusal", pcm)
+
+            # Exercise staged native text against real authenticated TCP MIDI,
+            # not a wire codec or new profile. Staging does not reserve FIFO
+            # space; commit samples the controls then in force.
+            connect()
+            k = lib.typed_begin()
+            check(k > j and endpoint.pcm(1)["nonzero"] == 0, "staging lease precondition")
+
+            def chunk(token, mode, offset, raw):
+                buf = (ctypes.c_char * len(raw)).from_buffer_copy(raw)
+                result = lib.typed_chunk(token, mode, offset, buf, len(raw))
+                ctypes.memset(buf, 0, len(raw))
+                return result
+
+            saved = panic_snapshot()
+            check(chunk(k,1,0,b"AA1 ") == 1 and panic_snapshot() == saved,
+                  "first chunk published a command or event")
+            batch((0xb0,18,127),note(60),note(61),note(62),note(63))
+            full = endpoint.state()
+            check(full["wr"]-full["rd"] == 4, "TCP notes did not fill staging FIFO")
+            saved = panic_snapshot()
+            for token, mode, offset, raw in ((j,1,4,b"IY2"),(k,0,4,b"IY2"),
+                                             (k,1,5,b"IY2"),(k,1,0,b"A\x00")):
+                check(chunk(token,mode,offset,raw) == 0 and panic_snapshot() == saved,
+                      "invalid staged chunk changed mixed-route state")
+            check(chunk(k,1,4,b"IY2 UW1") == 1 and panic_snapshot() == saved,
+                  "valid continuation published a command or event")
+            for token, mode, total, owner in ((j,1,11,74),(k,0,11,74),
+                                              (k,1,10,74),(k,1,11,85)):
+                check(lib.typed_commit(token,mode,total,owner) == 0 and panic_snapshot() == saved,
+                      "invalid staged commit touched full FIFO")
+            check(lib.typed_commit(k,1,11,74) == 3, "valid staged commit not BUSY")
+            busy = panic_snapshot()
+            check(busy[0] == dict(full,overflow=full["overflow"]+1) and busy[1:] == saved[1:],
+                  "staged BUSY changed more than overflow accounting")
+            pcm = endpoint.pcm(1)
+            r = endpoint.leased_audio(k)
+            check(pcm["nonzero"] > 0 and r is not None and r["owner"] == 60
+                  and r["event_origin"] == 0 and r["pending"] == 3,
+                  "first TCP note did not free staged commit capacity")
+            record("staged commit BUSY behind four actual TCP notes", pcm)
+
+            # Retry the exact same staged bytes after changing a TCP control.
+            # No retransmission is needed. Later queued notes precede the
+            # newly admitted staged event.
+            batch((0xb0,18,0))
+            start = endpoint.state()["event_id"]
+            before = endpoint.receipt()
+            check(lib.typed_commit(k,1,11,74) == 1 and endpoint.receipt() == before
+                  and endpoint.state()["event_id"] == start+1
+                  and endpoint.state()["wr"]-endpoint.state()["rd"] == 4,
+                  "staged retry did not admit exactly one event")
+            saved = panic_snapshot()
+            check(lib.typed_commit(k,1,11,74) == 0 and panic_snapshot() == saved,
+                  "successful staged commit replayed")
+            for expected_owner in (61,62,63,74):
+                pcm = endpoint.pcm(1)
+                r = endpoint.leased_audio(k)
+                origin = k if expected_owner == 74 else 0
+                check(pcm["nonzero"] > 0 and r is not None and r["owner"] == expected_owner
+                      and r["event_origin"] == origin and r["active_origin"] == origin,
+                      "staged retry disrupted mixed FIFO ordering")
+                if expected_owner == 74:
+                    check(r["event_id"] == start+1 and r["pitch"] == 74 and r["rate"] == 50
+                          and r["pending"] == 0, "staged commit lost retry-time controls")
+                record("staged retry FIFO owner "+str(expected_owner), pcm)
+
+            # A real bridge disconnect emits global panic while another
+            # staged utterance is incomplete. It must clear staging, even
+            # while the native lease remains live, and prohibit old replay.
+            check(chunk(k,1,0,b"AA1 ") == 1, "second stage refused")
+            drop()
+            saved = panic_snapshot()
+            check(chunk(k,1,4,b"IY2 UW1") == 0 and lib.typed_commit(k,1,4,74) == 0
+                  and panic_snapshot() == saved, "TCP disconnect left staged bytes live")
+            pcm = endpoint.pcm(4)
+            r = endpoint.leased_audio(k)
+            check(pcm["nonzero"] == 0 and r is not None and r["muted"]
+                  and r["active_origin"] == 0, "staged route disconnect not silent")
+            record("actual TCP disconnect clears partial stage before audio panic", pcm)
+            check(lib.typed_end(k) == 1, "staging lease retirement")
+            connect()
+            m = lib.typed_begin()
+            check(m > k and endpoint.pcm(1)["nonzero"] == 0, "fresh staging lease")
+            saved = panic_snapshot()
+            check(chunk(k,1,0,b"AA1") == 0 and lib.typed_commit(k,1,3,74) == 0
+                  and chunk(m,1,4,b"IY2") == 0 and panic_snapshot() == saved,
+                  "retired or missing staged generation admitted")
+            check(chunk(m,1,0,b"AA1 IY2") == 1 and lib.typed_commit(m,1,7,72) == 1,
+                  "fresh stage after TCP reconnect refused")
+            pcm = endpoint.pcm(1)
+            r = endpoint.leased_audio(m)
+            check(pcm["nonzero"] > 0 and r is not None and r["owner"] == 72
+                  and r["event_origin"] == m and r["active_origin"] == m,
+                  "fresh stage after TCP reconnect did not sound")
+            record("fresh staged speech after TCP reconnect", pcm)
+            # No TCP note is needed in the fresh session: explicitly retire
+            # the native origin and observe its release at the audio boundary.
+            check(lib.typed_end(m) == 1, "fresh staging lease retirement")
+            pcm = endpoint.pcm(4)
+            check(pcm["nonzero"] == 0 and endpoint.receipt()["active_origin"] == 0,
+                  "native origin retirement failed staged speech release")
+            record("staged speech retired without requiring TCP note ownership", pcm)
+            drop()
 
         # Herald length-delimited policy is a separate native seam, not a
         # TCP opcode. Interleave it with actual authenticated legacy MIDI.
