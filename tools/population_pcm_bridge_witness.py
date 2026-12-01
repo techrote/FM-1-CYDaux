@@ -21,15 +21,15 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "714c5d8d0d6435549f5a352fdd3a7d1db1ea544a",
-    "platform/companion/population_endpoint.h": "5a96a97702c3fdbfea83975ff7e12e509d07f041",
+    "instruments/tts_population/fm1_app.h": "54d6065e2a492866673af76d9f686a6de202496f",
+    "platform/companion/population_endpoint.h": "3e21dfeae5ecf3c2d980f14fa8155796c0c94100",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
     "platform/companion/cyd_endpoint.c": "3d127b44bc22a9e140452e5870cad4f586809d52",
     "platform/companion/cyd_endpoint.h": "ed235b069d15eb38f0c61b9910c5e3d23fb2add6",
 }
-REV = "55bb7d9a9647d05006979105ea007412df0e027f"
+REV = "1099ffc7c1404f981afc320dfdc9814a4ef407ec"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -63,6 +63,15 @@ uint32_t typed_begin(void){return population_companion_begin();}
 int typed_end(uint32_t token){return population_companion_end(token);}
 int typed_panic(uint32_t token){return population_companion_panic(token);}
 int typed_rate(uint32_t token,unsigned value){return population_companion_parameter(token,POP_RATE,value);}
+int typed_parameter7(uint32_t token,unsigned id,unsigned value){
+    return population_companion_parameter7(token,id,value);
+}
+int typed_parameter_exact(uint32_t token,unsigned id,unsigned value){
+    return population_companion_parameter(token,id,value);
+}
+#ifdef POP_HERALD
+unsigned legacy_certainty(void){return certainty;}
+#endif
 void parameter_snapshot(uint32_t *out){
     uint32_t v[]={wanted.version,slot,wr,wanted.controls.rate,wanted.mute};
     memcpy(out,v,sizeof v);
@@ -1351,7 +1360,118 @@ def exercise(endpoint, herald):
                   "deadline close repeated")
         drop()
 
-        return {"instrument":"semantic_herald" if herald else "chimeravox",
+        # Paired candidate MIDI7 scalar ingress: real authenticated TCP CC
+        # versus direct lease-checked native selector, not registered CY1 IDs.
+        connect()
+        lib.typed_parameter7.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.c_uint]
+        lib.typed_parameter7.restype = ctypes.c_int
+        lib.typed_parameter_exact.argtypes = lib.typed_parameter7.argtypes
+        lib.typed_parameter_exact.restype = ctypes.c_int
+        token = lib.typed_begin()
+        check(token and endpoint.pcm(1)["nonzero"] == 0, "scalar muted lease")
+        fields = ("identity", "formant", "rate", "breath", "effort", "roughness", "pitch")
+        values = (0,1,63,64,126,127)
+        parity = []
+        for selector, field in enumerate(fields):
+            if herald and field == "pitch":
+                continue  # Herald CC22 controls certainty, NOT pitch.
+            for v in values:
+                expected = 50 + v*150//127 if field == "rate" else (
+                    36 + v*48//127 if field == "pitch" else v*2)
+                before = endpoint.receipt()
+                batch((0xb0,16+selector,v))
+                check(endpoint.receipt() == before, "TCP scalar fabricated applied state")
+                check(endpoint.pcm(1)["nonzero"] == 0, "TCP scalar unmuted speech")
+                tcp = endpoint.leased_audio(token)
+                check(tcp is not None and tcp[field] == expected and tcp["muted"],
+                      "TCP scalar disagrees with legacy mapping: "+field)
+                # Deliberately change the value first so a no-op native binding
+                # cannot pass merely because the TCP route set the same value.
+                check(lib.typed_parameter7(token,selector,127 if v == 0 else 0) == 1,
+                      "native alternate scalar refused")
+                check(endpoint.pcm(1)["nonzero"] == 0, "alternate scalar unmuted")
+                alternate = endpoint.leased_audio(token)
+                check(alternate is not None and alternate[field] != expected,
+                      "alternate scalar did not change applied field")
+                check(lib.typed_parameter7(token,selector,v) == 1
+                      and endpoint.leased_audio(token) == alternate,
+                      "native scalar refused or fabricated readback")
+                pcm = endpoint.pcm(1)
+                native = endpoint.leased_audio(token)
+                check(pcm["nonzero"] == 0 and native is not None and native["muted"]
+                      and all(native[f] == tcp[f] for f in fields)
+                      and native["event_id"] == tcp["event_id"]
+                      and native["panic_serial"] == tcp["panic_serial"],
+                      "native/TCP scalar parity or historical receipt: "+field)
+                parity.append({"field":field,"midi7":v,"native":native[field]})
+        record("paired TCP/native scalar boundary parity remains muted", pcm)
+
+        # Preserve exact native byte precision; a 7-bit max must read 254,
+        # not 255 or a quantized echo. Test both domains on both instruments.
+        for selector in (0,1,3,4,5):
+            field = fields[selector]
+            check(lib.typed_parameter_exact(token,selector,255) == 1, "exact byte refused")
+            check(endpoint.pcm(1)["nonzero"] == 0
+                  and endpoint.leased_audio(token)[field] == 255, "exact byte lost")
+            check(lib.typed_parameter7(token,selector,127) == 1, "7-bit byte max refused")
+            pcm = endpoint.pcm(1)
+            check(pcm["nonzero"] == 0 and endpoint.leased_audio(token)[field] == 254,
+                  "7-bit max masquerades as exact 255")
+        record("native exact byte precision and MIDI7 maximum remain distinct", pcm)
+
+        if herald:
+            lib.legacy_certainty.argtypes = []
+            lib.legacy_certainty.restype = ctypes.c_uint
+            check(lib.typed_parameter7(token,6,127) == 1, "Herald native pitch refused")
+            check(endpoint.pcm(1)["nonzero"] == 0 and endpoint.leased_audio(token)["pitch"] == 84,
+                  "Herald native pitch not applied")
+            for v in (0,1,2,3,127):
+                batch((0xb0,22,v))
+                pcm = endpoint.pcm(1)
+                check(pcm["nonzero"] == 0 and lib.legacy_certainty() == v%4
+                      and endpoint.leased_audio(token)["pitch"] == 84,
+                      "Herald CC22 certainty aliased native pitch")
+            record("Herald legacy certainty independent of native pitch", pcm)
+
+        saved = panic_snapshot()
+        for lease, selector, value in ((0,0,64),(third,0,64),(token,7,64),
+                                        (token,0,128),(token,2,65535),(token,6,0xffffffff)):
+            check(lib.typed_parameter7(lease,selector,value) == 0 and panic_snapshot() == saved,
+                  "invalid scalar changed state")
+        pcm = endpoint.pcm(1)
+        check(pcm["nonzero"] == 0 and endpoint.leased_audio(token) == saved[2],
+              "invalid scalar modified applied controls")
+        record("invalid scalar preserves muted audio and historical state", pcm)
+
+        # The native scalar route must also act on live TCP-owned audio,
+        # without transferring note ownership or admitting a new event.
+        if herald:
+            previous = endpoint.canonical(0)
+            check(previous is not None, "missing TCP canonical history")
+            batch((0xb0,22,(previous["certainty"]+1)%4))
+        batch((0xb0,18,64),note(68))
+        pcm = endpoint.pcm(1)
+        live = endpoint.leased_audio(token)
+        check(pcm["nonzero"] > 0 and live is not None and live["active_origin"] == 0
+              and live["owner"] == 68 and not live["muted"], "scalar live TCP precondition")
+        check(lib.typed_parameter7(token,2,0) == 1 and endpoint.leased_audio(token) == live,
+              "live scalar admission or premature readback")
+        pcm = endpoint.pcm(1)
+        applied = endpoint.leased_audio(token)
+        check(pcm["nonzero"] > 0 and applied is not None and applied["rate"] == 50
+              and applied["event_id"] == live["event_id"] and applied["active_origin"] == 0
+              and applied["owner"] == 68 and applied["panic_serial"] == live["panic_serial"],
+              "native rate update disrupted TCP speech ownership")
+        record("native scalar applies to live independent TCP speech", pcm)
+        drop()
+        pcm = endpoint.pcm(4)
+        check(pcm["nonzero"] == 0 and lib.typed_end(token) == 1, "scalar teardown")
+        saved = panic_snapshot()
+        check(lib.typed_parameter7(token,2,127) == 0 and panic_snapshot() == saved,
+              "retired scalar lease accepted")
+        record("scalar disconnect silence and retired lease refusal", pcm)
+
+        return {"scalar_parity":parity,"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
     finally:
         if sock is not None:
