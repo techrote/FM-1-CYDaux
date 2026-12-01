@@ -26,10 +26,10 @@ TARGET = {
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
-    "platform/companion/cyd_endpoint.c": "4b8f008fd53d128015d82a08a6e4f01ea98086f8",
-    "platform/companion/cyd_endpoint.h": "8c5ca9a05a8b2994c18221ecf08c23255e288845",
+    "platform/companion/cyd_endpoint.c": "3d127b44bc22a9e140452e5870cad4f586809d52",
+    "platform/companion/cyd_endpoint.h": "ed235b069d15eb38f0c61b9910c5e3d23fb2add6",
 }
-REV = "de41d9d2cb2a5cef00ed1bc21ab63f6d3061f0d5"
+REV = "55bb7d9a9647d05006979105ea007412df0e027f"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -1293,6 +1293,62 @@ def exercise(endpoint, herald):
         lib.lifecycle_disconnect()
         check(lifecycle_state()[4:6] == (3,3) and endpoint.leased_audio(third) is None,
               "final lifecycle retirement")
+
+        # Receive-before-tick regression: a delayed foreground loop cannot
+        # turn an expired wire panic into a global cutoff of standalone TCP
+        # audio. Exercise both ordinary and uint32-wrapped deadlines.
+        for index, start in enumerate((4000, 0xffffff00)):
+            wire = 104 + index * 2
+            clock = lambda offset: (start + offset) & 0xffffffff
+            check(cy(1,wire,0,clock(0),(2,)) == 2, "deadline discovery")
+            token = lifecycle_state()[0]
+            check(token > third, "deadline native generation")
+            # Herald intentionally suppresses identical canonical signals:
+            # change certainty from the last source-0 event before note 68.
+            previous = endpoint.canonical(0)
+            if herald:
+                check(previous is not None, "missing earlier TCP canonical event")
+                batch((0xb0,22,(previous["certainty"] + 1) % 4))
+            batch(note(68))
+            pcm = endpoint.pcm(1)
+            live = endpoint.leased_audio(token)
+            check(pcm["nonzero"] > 0 and live is not None
+                  and live["active_origin"] == 0 and live["owner"] == 68,
+                  "deadline standalone TCP audio absent")
+            check(cy(3,wire,1,clock(1)) == 0 and lifecycle_state()[3] == 1,
+                  "deadline pending state request")
+            check(cy(1,wire,0,clock(1500),(2,)) == 2
+                  and lifecycle_state()[:4] == (token,wire,clock(1),1),
+                  "duplicate discovery at deadline minus one renewed lease")
+            before = endpoint.state()
+            check(cy(8,wire,2,clock(1501)) == 103,
+                  "expired wire panic admitted before foreground tick")
+            check(lifecycle_state() == (0,0,clock(1),0,4+index*2,4+index*2,2+index)
+                  and endpoint.leased_audio(token) is None
+                  and endpoint.state()["serial"] == before["serial"]
+                  and endpoint.state()["cutoff"] == before["cutoff"],
+                  "deadline retirement/pending reply/global cutoff")
+            pcm = endpoint.pcm(1)
+            current = endpoint.receipt()
+            check(pcm["nonzero"] > 0 and current is not None
+                  and current["active_origin"] == 0 and current["owner"] == 68
+                  and current["event_id"] == live["event_id"]
+                  and current["panic_serial"] == live["panic_serial"],
+                  "expired CY1 panic interrupted actual standalone TCP PCM")
+            record("late CY1 panic preserves TCP speech at " +
+                   ("wrapped" if index else "ordinary") + " deadline", pcm)
+            check(cy(1,wire+1,0,clock(1502),(2,)) == 2,
+                  "fresh discovery after receive-driven expiry")
+            fresh = lifecycle_state()[0]
+            check(fresh > token and endpoint.leased_audio(fresh) is None,
+                  "fresh generation reused retired receipt")
+            saved = panic_snapshot()
+            check(cy(8,wire,3,clock(1503)) == 103 and panic_snapshot() == saved,
+                  "retired wire panic disturbed fresh generation")
+            lib.lifecycle_disconnect()
+            lib.lifecycle_tick(clock(5000))
+            check(lifecycle_state()[4:6] == (5+index*2,5+index*2),
+                  "deadline close repeated")
         drop()
 
         return {"instrument":"semantic_herald" if herald else "chimeravox",
