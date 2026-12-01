@@ -1628,12 +1628,33 @@ def exercise(endpoint, herald, controller):
             saved=panic_snapshot()
             check(lib.wire_submit(lease,request,16) == 0 and panic_snapshot() == saved,
                   "terminal replay mutated target")
+            # This socket carries CC only, not ownership of the direct typed
+            # lease. Its loss must preserve independently admitted speech.
+            before_sent=len(endpoint.sent)
             drop()
+            check(len(endpoint.sent) == before_sent, "payload CC-only drop emitted panic")
+            pcm=endpoint.pcm(1)
+            live=endpoint.leased_audio(lease)
+            check(pcm["nonzero"] > 0 and live is not None
+                  and live["active_origin"] == lease and live["event_origin"] == lease
+                  and live["event_id"] == applied["event_id"]
+                  and live["panic_serial"] == applied["panic_serial"],
+                  "payload CC-only drop disturbed independent speech")
+            record("controller payload survives independent CC-only disconnect",pcm)
+            check(lib.typed_end(lease) == 1 and lib.typed_end(lease) == 0,
+                  "payload native lease retirement exactly once")
             pcm=endpoint.pcm(4)
-            check(pcm["nonzero"] == 0 and lib.typed_end(lease) == 1, "payload disconnect cleanup")
+            retired=endpoint.receipt()
+            check(pcm["nonzero"] == 0 and retired["active_origin"] == 0
+                  and retired["active"] == 0 and retired["event_origin"] == lease
+                  and retired["event_id"] == live["event_id"],
+                  "payload native retirement silence and historical ownership")
+            saved=panic_snapshot()
             check(lib.wire_submit(lease,request,16) == 0
-                  and lib.wire_canonical(lease,src,reply) == -1, "retired payload lease")
-            record("controller payload disconnect silence and retired read refusal",pcm)
+                  and lib.wire_canonical(lease,src,reply) == -1
+                  and endpoint.leased_audio(lease) is None
+                  and panic_snapshot() == saved, "retired payload lease")
+            record("controller payload retirement silence and retired read refusal",pcm)
 
         return {"scalar_parity":parity,"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
