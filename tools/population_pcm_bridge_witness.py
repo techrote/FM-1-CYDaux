@@ -1387,7 +1387,12 @@ def exercise(endpoint, herald):
                       "TCP scalar disagrees with legacy mapping: "+field)
                 # Deliberately change the value first so a no-op native binding
                 # cannot pass merely because the TCP route set the same value.
-                check(lib.typed_parameter7(token,selector,127 if v == 0 else 0) == 1,
+                # Adjacent MIDI7 positions can quantize to the same native
+                # pitch. Choose the opposite *native* endpoint, not merely a
+                # different wire value; retain the no-op detection assertion.
+                minimum = 50 if field == "rate" else 36 if field == "pitch" else 0
+                alternate_v = 127 if expected == minimum else 0
+                check(lib.typed_parameter7(token,selector,alternate_v) == 1,
                       "native alternate scalar refused")
                 check(endpoint.pcm(1)["nonzero"] == 0, "alternate scalar unmuted")
                 alternate = endpoint.leased_audio(token)
