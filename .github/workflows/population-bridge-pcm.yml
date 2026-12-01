@@ -18,7 +18,7 @@ jobs:
       - name: Acquire exact PLATFORM successor
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: 7ea0a10c614c87365ef577f8bd1e906617e8c178
+          TARGET: ac543591cac9bb049c81d785cf474873b86c52eb
         run: |
           set -euo pipefail
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"

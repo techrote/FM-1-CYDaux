@@ -21,13 +21,13 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "d4f6d64ccd44dc2f9187d5c6b9f16a54c68364e2",
-    "platform/companion/population_endpoint.h": "a4f0630fff4b80240dfe99bed3919bd6869522f3",
+    "instruments/tts_population/fm1_app.h": "d1e1672226b615538bda36f250d132ddc10a06eb",
+    "platform/companion/population_endpoint.h": "5a96a97702c3fdbfea83975ff7e12e509d07f041",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "7ea0a10c614c87365ef577f8bd1e906617e8c178"
+REV = "ac543591cac9bb049c81d785cf474873b86c52eb"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -76,7 +76,13 @@ int typed_submit_note(uint32_t token,uint16_t revision,unsigned note,unsigned mi
     return population_companion_submit_chimera(token,missing?0:&p,c,note);
 #endif
 }
-#ifndef POP_HERALD
+#ifdef POP_HERALD
+int typed_policy(uint32_t token,uint16_t revision,unsigned style,unsigned pitch,
+                 unsigned rate,unsigned note,unsigned mode,const char *data,size_t length){
+    ShEvent e={SH_VERSION,1,SH_CONFLICT,2,1,revision,0};
+    return population_companion_submit_policy(token,&e,style,pitch,rate,note,mode,data,length);
+}
+#else
 int typed_text(uint32_t token,unsigned mode,const char *data,size_t length,unsigned note){
     return population_companion_submit_text(token,mode,data,length,note);
 }
@@ -176,6 +182,11 @@ class AudioEndpoint(Endpoint):
         if hasattr(self.lib, "typed_text"):
             self.lib.typed_text.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
             self.lib.typed_text.restype = ctypes.c_int
+        if hasattr(self.lib, "typed_policy"):
+            self.lib.typed_policy.argtypes = [ctypes.c_uint32, ctypes.c_uint16,
+                ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t]
+            self.lib.typed_policy.restype = ctypes.c_int
         self.lib.typed_submit.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
         self.lib.typed_submit.restype = ctypes.c_int
         self.lib.typed_submit_note.argtypes = [ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint, ctypes.c_uint]
@@ -879,6 +890,70 @@ def exercise(endpoint, herald):
             check(submit_text(j,0,b"hello",60) == 0 and panic_snapshot() == before,
                   "retired text lease changed state")
             record("text exchange disconnect and retired lease refusal", pcm)
+
+        # Herald length-delimited policy is a separate native seam, not a
+        # TCP opcode. Interleave it with actual authenticated legacy MIDI.
+        check(hasattr(lib,"typed_policy") == herald, "fixture policy availability")
+        if herald:
+            connect()
+            j = lib.typed_begin()
+            check(j > i and endpoint.pcm(1)["nonzero"] == 0, "policy lease precondition")
+
+            def submit_policy(token, revision, mode, raw, style=0, pitch=62, rate=125, owner=64):
+                buf = (ctypes.c_char * len(raw)).from_buffer_copy(raw) if raw else None
+                result = lib.typed_policy(token, revision, style, pitch, rate, owner,
+                                          mode, buf, len(raw))
+                if buf is not None:
+                    ctypes.memset(buf, 0, len(raw))
+                return result
+
+            batch((0xb0,18,127))
+            before = panic_snapshot()
+            for token,mode,raw in ((i,1,b"$s $e"),(j,1,b"$q"),(j,1,b"$"),
+                                   (j,1,b"A\x00A"),(j,2,b"ZZZ"),(j,0,b"A")):
+                check(submit_policy(token,16700,mode,raw) == 0 and panic_snapshot() == before,
+                      "invalid policy changed mixed-route state")
+            start = endpoint.state()["event_id"]
+            # Queue a custom phoneme policy with independent pitch and owner;
+            # subsequent legacy CC/note must not rewrite that queued plan.
+            check(submit_policy(j,16700,2,b"AA1 IY2 UW1",pitch=62,rate=125,owner=64) == 1,
+                  "valid Herald phoneme policy refused")
+            check(endpoint.leased_canonical(j,1)["revision"] == 16700
+                  and endpoint.receipt() == before[2], "policy fabricated audio receipt")
+            batch((0xb0,18,0),note(71))
+            check(endpoint.state()["wr"]-endpoint.state()["rd"] == 2,
+                  "mixed policy and TCP FIFO")
+            pcm = endpoint.pcm(1)
+            r = endpoint.leased_audio(j)
+            check(pcm["nonzero"] > 0 and r is not None and r["event_id"] == start+1
+                  and r["revision"] == 16700 and r["owner"] == 64
+                  and r["pitch"] == 62 and r["rate"] == 125
+                  and r["event_origin"] == j and r["active_origin"] == j
+                  and r["pending"] == 1, "policy snapshot lost across TCP control")
+            record("Herald native phoneme policy survives later TCP control", pcm)
+            pcm = endpoint.pcm(4)
+            r = endpoint.leased_audio(j)
+            check(pcm["nonzero"] > 0 and r is not None and r["event_id"] == start+2
+                  and r["owner"] == 71 and r["rate"] == 50
+                  and r["event_origin"] == 0, "legacy TCP note did not follow policy")
+            record("legacy TCP note follows Herald policy in FIFO", pcm)
+            check(submit_policy(j,16701,1,b"$s $e") == 1, "valid Herald rule policy refused")
+            pcm = endpoint.pcm(4)
+            r = endpoint.leased_audio(j)
+            check(pcm["nonzero"] > 0 and r is not None and r["revision"] == 16701
+                  and r["owner"] == 64 and r["event_origin"] == j,
+                  "Herald rule policy did not produce owned PCM")
+            record("native Herald rule policy after TCP note", pcm)
+            drop()
+            pcm = endpoint.pcm(4)
+            r = endpoint.leased_audio(j)
+            check(pcm["nonzero"] == 0 and r is not None and r["muted"]
+                  and r["active_origin"] == 0, "policy exchange disconnect not silent")
+            check(lib.typed_end(j) == 1, "policy lease retirement")
+            before = panic_snapshot()
+            check(submit_policy(j,16702,1,b"$s $e") == 0 and panic_snapshot() == before,
+                  "retired policy lease changed state")
+            record("Herald policy disconnect and retired lease refusal", pcm)
 
         return {"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
