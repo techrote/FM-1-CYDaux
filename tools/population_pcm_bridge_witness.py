@@ -688,12 +688,52 @@ def exercise(endpoint, herald):
         connect()
         h = lib.typed_begin()
         check(h > g and endpoint.pcm(4)["nonzero"] == 0, "fresh panic lease")
-        batch(note(63))
+        # Herald note 63 is source 3 SIGNAL, already active from the
+        # read-lease case. A repeated identical signal advances canonical
+        # revision but deliberately does not enqueue audio. Panic does not
+        # erase that canonical context.
+        if herald:
+            previous = endpoint.canonical(3)
+            check(previous is not None and previous["active"] == 1
+                  and previous["kind"] == 0, "Herald source 3 signal precondition")
+            before = endpoint.state()
+            historical = endpoint.leased_audio(h)
+            batch(note(63))
+            canonical = endpoint.leased_canonical(h,3)
+            check(canonical == dict(previous,revision=previous["revision"]+1)
+                  and endpoint.state() == before
+                  and endpoint.leased_audio(h) == historical,
+                  "repeated Herald signal must update canonical only")
+            pcm = endpoint.pcm(4)
+            check(pcm["nonzero"] == 0 and endpoint.leased_audio(h) == historical,
+                  "suppressed Herald signal restarted muted audio")
+            record("repeated TCP Herald signal preserves panic silence", pcm)
+        # Note 67 selects source 3 CHANGE for Herald, with the current
+        # revision as its reference; unlike another SIGNAL it must enqueue.
+        before = endpoint.state()
+        historical = endpoint.leased_audio(h)
+        batch(note(67))
+        admitted = endpoint.state()
+        check(admitted["wr"] == before["wr"]+1
+              and admitted["event_id"] == before["event_id"]+1
+              and endpoint.leased_audio(h) == historical,
+              "fresh TCP speech must enqueue before audio")
+        if herald:
+            canonical = endpoint.leased_canonical(h,3)
+            check(canonical is not None and canonical["kind"] == 1
+                  and canonical["reference"] == previous["revision"]+1
+                  and canonical["revision"] == previous["revision"]+2,
+                  "Herald CHANGE must reference suppressed canonical revision")
         pcm = endpoint.pcm(4)
         live = endpoint.leased_audio(h)
-        check(pcm["nonzero"] > 0 and live is not None and live["owner"] == 63
+        check(pcm["nonzero"] > 0 and live is not None and live["owner"] == 67
+              and live["event_id"] == admitted["event_id"]
               and live["active_origin"] == 0 and live["event_origin"] == 0,
-              "legacy TCP speech before native panic")
+              "legacy TCP speech before native panic: "+str(live)+" PCM "+str(pcm))
+        if herald:
+            check(live["revision"] == canonical["revision"]
+                  and live["reference"] == canonical["reference"],
+                  "Herald CHANGE audio receipt lost canonical reference")
         record("live authenticated TCP speech before native panic", pcm)
 
         def panic_snapshot():
@@ -727,7 +767,12 @@ def exercise(endpoint, herald):
         record("native global panic and same-socket TCP control remain silent", pcm)
 
         # The same TCP session can immediately play again without renegotiation.
+        before = endpoint.state()
         batch(note(71))
+        check(endpoint.state()["wr"] == before["wr"]+1
+              and endpoint.state()["event_id"] == live["event_id"]+1
+              and endpoint.leased_audio(h) == quiet,
+              "same-socket fresh TCP note did not enqueue before audio")
         pcm = endpoint.pcm(4)
         fresh = endpoint.leased_audio(h)
         check(pcm["nonzero"] > 0 and fresh is not None and fresh["owner"] == 71
