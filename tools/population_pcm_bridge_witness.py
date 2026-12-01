@@ -22,14 +22,14 @@ TARGET = {
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
     "instruments/tts_population/fm1_app.h": "d221b3d71a1ab9dc4b3fcdcda58097af1c58694e",
-    "platform/companion/population_endpoint.h": "3e21dfeae5ecf3c2d980f14fa8155796c0c94100",
+    "platform/companion/population_endpoint.h": "d88e661cc2c8e61933afa075cee722419f68437e",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
     "platform/companion/cyd_endpoint.c": "3d127b44bc22a9e140452e5870cad4f586809d52",
     "platform/companion/cyd_endpoint.h": "ed235b069d15eb38f0c61b9910c5e3d23fb2add6",
 }
-REV = "6454484ef905c7c565df9aef9143e5501c5e283d"
+REV = "e4ff7684d36edf996bb09b4f19a96f14286e7e60"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -139,7 +139,19 @@ int typed_structural_fault(uint32_t token,uint16_t revision,unsigned fault){
     return population_companion_submit_chimera(token,&p,c,60);
 #endif
 }
+int wire_scalar(unsigned id,unsigned value,unsigned *native){return pop_chimera_midi7_value(id,value,native);}
 #ifdef POP_HERALD
+int wire_submit(uint32_t token,const uint8_t *p,size_t n){
+    ShEvent e;ShPolicy policy;uint8_t owner;
+    if(!pop_wire_default_decode(p,n,&e,&policy,&owner))return POP_REFUSED;
+    return population_companion_submit_herald(token,&e,&policy,owner);
+}
+int wire_canonical(uint32_t token,unsigned source,uint8_t *out){
+    PopCanonicalReceipt r;
+    if(!token||token!=companion_origin.live||source>=SH_SOURCES||!out)return -1;
+    if(!population_companion_read_canonical(token,source,&r))return 0;
+    return pop_wire_canonical_encode(out,POP_CANONICAL_BYTES,&r.event,r.active)?POP_CANONICAL_BYTES:-1;
+}
 int typed_policy(uint32_t token,uint16_t revision,unsigned style,unsigned pitch,
                  unsigned rate,unsigned note,unsigned mode,const char *data,size_t length){
     ShEvent e={SH_VERSION,1,SH_CONFLICT,2,1,revision,0};
@@ -375,7 +387,7 @@ class AudioEndpoint(Endpoint):
                 "sha256": hashlib.sha256(struct.pack("<" + "i" * len(samples), *samples)).hexdigest()}
 
 
-def exercise(endpoint, herald):
+def exercise(endpoint, herald, controller):
     server = BridgeServer(endpoint, "fixture-token", port=0, mode="midi", profile="sloop",
                           clock=lambda: 0.0)
     sock = None
@@ -1525,6 +1537,94 @@ def exercise(endpoint, herald):
               "retired scalar lease accepted")
         record("scalar disconnect silence and retired lease refusal", pcm)
 
+        # Actual C++ controller helper versus exact target C scalar seam.
+        lib.wire_scalar.argtypes = [ctypes.c_uint,ctypes.c_uint,ctypes.POINTER(ctypes.c_uint)]
+        lib.wire_scalar.restype = ctypes.c_int
+        for selector in range(7):
+            for value in range(128):
+                actual, display = ctypes.c_uint(999), ctypes.c_uint(999)
+                check(lib.wire_scalar(selector,value,ctypes.byref(actual)) == 1
+                      and controller.controller_scalar(selector,value,ctypes.byref(display)) == 1
+                      and actual.value == display.value, "controller scalar mapping disagrees with target")
+        for selector,value in ((7,0),(0,128)):
+            actual, display = ctypes.c_uint(999), ctypes.c_uint(999)
+            check(lib.wire_scalar(selector,value,ctypes.byref(actual)) == 0
+                  and controller.controller_scalar(selector,value,ctypes.byref(display)) == 0
+                  and actual.value == display.value == 999, "invalid scalar changed output")
+
+        if herald:
+            # Candidate payload pairing, not a registered opcode/USB route.
+            lib.wire_submit.argtypes = [ctypes.c_uint32,ctypes.c_void_p,ctypes.c_size_t]
+            lib.wire_submit.restype = ctypes.c_int
+            lib.wire_canonical.argtypes = [ctypes.c_uint32,ctypes.c_uint,ctypes.c_void_p]
+            lib.wire_canonical.restype = ctypes.c_int
+            connect()
+            lease = lib.typed_begin()
+            check(lease != 0, "payload lease acquisition")
+            src = next((i for i in range(4) if endpoint.canonical(i) is None),None)
+            check(src is not None, "payload witness needs an unused canonical source")
+            reply = (ctypes.c_uint8*12)()
+            decoded = (ctypes.c_uint32*8)(*[999]*8)
+            check(lib.wire_canonical(lease,src,reply) == 0
+                  and controller.controller_canonical(reply,0,src,decoded) == 0
+                  and list(decoded) == [999]*8, "unseen canonical misrepresented")
+            request = (ctypes.c_uint8*16)()
+            def encode(kind,rev,ref):
+                check(controller.controller_default(src,kind,rev,ref,4,84,200,36,request) == 1,
+                      "controller payload encode")
+            def observe(rev,ref,kind):
+                check(lib.wire_canonical(lease,src,reply) == 12
+                      and controller.controller_canonical(reply,12,src,decoded) == 1,
+                      "actual canonical reply decode")
+                check(list(decoded) == [1,1,src,kind,2,1,rev,ref], "canonical exact fields")
+                check(controller.controller_canonical(reply,12,(src+1)%4,decoded) == -1
+                      and list(decoded) == [1,1,src,kind,2,1,rev,ref], "wrong source reply accepted")
+            encode(2,16384,0)
+            before = endpoint.receipt()
+            check(lib.wire_submit(lease,request,16) == 1, "controller conflict admission")
+            observe(16384,0,2)
+            check(endpoint.receipt() == before, "canonical observation confused with applied audio")
+            pcm = endpoint.pcm(1)
+            applied = endpoint.leased_audio(lease)
+            check(pcm["nonzero"] > 0 and applied["revision"] == 16384
+                  and applied["owner"] == 36 and applied["pitch"] == 84
+                  and applied["rate"] == 200, "controller payload actual PCM/ownership")
+            record("controller default payload to real Herald core and exact canonical response",pcm)
+            saved = panic_snapshot()
+            for index in range(16):
+                old=request[index]
+                request[index]=255
+                check(lib.wire_submit(lease,request,16) == 0 and panic_snapshot() == saved,
+                      "malformed controller payload changed target state")
+                request[index]=old
+            old=reply[7]
+            reply[7]=4
+            check(controller.controller_canonical(reply,12,src,decoded) == -1
+                  and list(decoded) == [1,1,src,2,2,1,16384,0], "malformed reply mutated display")
+            reply[7]=old
+            check(lib.typed_panic(lease) == 1 and endpoint.pcm(4)["nonzero"] == 0,
+                  "payload panic failed")
+            batch((0xb0,18,0))
+            encode(3,65535,16384)
+            check(lib.wire_submit(lease,request,16) == 1, "terminal ACK admission")
+            observe(65535,16384,3)
+            pcm=endpoint.pcm(1)
+            applied=endpoint.leased_audio(lease)
+            check(pcm["nonzero"] > 0 and applied["revision"] == 65535
+                  and applied["reference"] == 16384 and applied["rate"] == 200
+                  and applied["pitch"] == 84 and applied["owner"] == 36,
+                  "terminal ACK lost full width or policy")
+            record("controller terminal ACK retains reference and audio-owned identity",pcm)
+            saved=panic_snapshot()
+            check(lib.wire_submit(lease,request,16) == 0 and panic_snapshot() == saved,
+                  "terminal replay mutated target")
+            drop()
+            pcm=endpoint.pcm(4)
+            check(pcm["nonzero"] == 0 and lib.typed_end(lease) == 1, "payload disconnect cleanup")
+            check(lib.wire_submit(lease,request,16) == 0
+                  and lib.wire_canonical(lease,src,reply) == -1, "retired payload lease")
+            record("controller payload disconnect silence and retired read refusal",pcm)
+
         return {"scalar_parity":parity,"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
     finally:
@@ -1552,6 +1652,21 @@ def main():
         (d/"adapter.inc").write_bytes(data[start:end])
         (d/"ingress.inc").write_bytes(data[begin:finish])
         (d/"driver.c").write_text(DRIVER,encoding="utf-8")
+        controller_path = d/"controller.so"
+        cxx = {"gcc":"g++","clang":"clang++"}.get(args.cc)
+        check(cxx is not None, "paired controller compiler must be gcc or clang")
+        subprocess.run([cxx,"-std=c++17","-O2","-Wall","-Wextra","-Wpedantic","-Werror",
+                        "-shared","-fPIC","-fsanitize=undefined","-fsanitize-undefined-trap-on-error",
+                        "-I"+str(ROOT/"include"),str(ROOT/"tools/population_payload_driver.cpp"),
+                        "-o",str(controller_path)],check=True)
+        controller = ctypes.CDLL(str(controller_path))
+        controller.controller_scalar.argtypes = [ctypes.c_uint,ctypes.c_uint,ctypes.POINTER(ctypes.c_uint)]
+        controller.controller_scalar.restype = ctypes.c_int
+        controller.controller_default.argtypes = [ctypes.c_uint]*8+[ctypes.c_void_p]
+        controller.controller_default.restype = ctypes.c_int
+        controller.controller_canonical.argtypes = [ctypes.c_void_p,ctypes.c_size_t,ctypes.c_uint,
+                                                    ctypes.POINTER(ctypes.c_uint32)]
+        controller.controller_canonical.restype = ctypes.c_int
         results = []
         for herald in (False,True):
             library = d/("herald.so" if herald else "chimera.so")
@@ -1562,11 +1677,11 @@ def main():
                             str(d/"driver.c"),str(source/"instruments/voxform/voxform.c"),
                             str(source/"instruments/tts_population/population.c"),
                             str(source/"platform/companion/cyd_endpoint.c"),"-o",str(library)],check=True)
-            results.append(exercise(AudioEndpoint(library),herald))
+            results.append(exercise(AudioEndpoint(library),herald,controller))
         check(results[0]["cases"][0]["pcm"]["sha256"] != results[1]["cases"][0]["pcm"]["sha256"],
               "instrument audio alias")
         print(json.dumps({"target_revision":REV,"target_blobs":TARGET,"bridge_blobs":PINS,
-                          "scope":"localhost TCP legacy MIDI plus direct native typed/read lease fixture and actual CY1 test-only lifecycle envelope; actual foreground/FIFO/PCM; no registered population profile/typed wire binding/USB/UI/ISR",
+                          "scope":"localhost TCP legacy MIDI plus direct native typed/read lease fixture and actual CY1 test-only lifecycle envelope; actual foreground/FIFO/PCM plus candidate C++ payload to C decoder and canonical reply; no registered population profile/USB/UI/ISR",
                           "results":results},sort_keys=True,indent=2))
 
 

@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'tools/population_pcm_bridge_witness.py'
+      - 'tools/population_payload_driver.cpp'
+      - 'include/fm1/population_payload.hpp'
       - '.github/workflows/population-bridge-pcm.yml'
 permissions:
   contents: read
@@ -18,7 +20,7 @@ jobs:
       - name: Acquire exact PLATFORM successor
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: 6454484ef905c7c565df9aef9143e5501c5e283d
+          TARGET: e4ff7684d36edf996bb09b4f19a96f14286e7e60
         run: |
           set -euo pipefail
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
