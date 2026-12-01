@@ -21,13 +21,13 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "ece9484f7f426375078a7273cd081fd3d812e213",
+    "instruments/tts_population/fm1_app.h": "2dfd531724af538a84904efe69c0de4666835610",
     "platform/companion/population_endpoint.h": "4c52d507ce319dd6956c33e870cb64f805ca44c7",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "212f87dc7da196205885ba376601801ee1b18566"
+REV = "c8eb33df7c956abfe6476bf9a603feca6a081cd8"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -62,18 +62,21 @@ void parameter_snapshot(uint32_t *out){
     uint32_t v[]={wanted.version,slot,wr,wanted.controls.rate,wanted.mute};
     memcpy(out,v,sizeof v);
 }
-int typed_submit(uint32_t token,uint16_t revision){
+int typed_submit_note(uint32_t token,uint16_t revision,unsigned note,unsigned missing){
 #ifdef POP_HERALD
     ShEvent e={SH_VERSION,1,SH_CONFLICT,2,1,revision,0};
     ShPolicy p={SH_ABSTRACT,60,100,0,0};
-    return population_submit_herald(token,&e,&p,60);
+    return population_companion_submit_herald(token,missing==1?0:&e,missing==2?0:&p,note);
 #else
     (void)revision;
     vf_plan p;
     if(vf_plan_phonemes(&p,"AA1 IY2 UW1")!=0)return POP_REFUSED;
     CvControls c=wanted.controls;c.pitch=60;
-    return population_submit_chimera(token,&p,c,60);
+    return population_companion_submit_chimera(token,missing?0:&p,c,note);
 #endif
+}
+int typed_submit(uint32_t token,uint16_t revision){
+    return typed_submit_note(token,revision,60,0);
 }
 /* Named native fields only, not a wire ABI. */
 static void receipt_fields(PopAppliedReceipt r,uint32_t *out){
@@ -164,6 +167,8 @@ class AudioEndpoint(Endpoint):
         self.lib.parameter_snapshot.restype = None
         self.lib.typed_submit.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
         self.lib.typed_submit.restype = ctypes.c_int
+        self.lib.typed_submit_note.argtypes = [ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint, ctypes.c_uint]
+        self.lib.typed_submit_note.restype = ctypes.c_int
         self.lib.render.argtypes = [ctypes.POINTER(ctypes.c_int32), ctypes.c_uint32]
         self.lib.render.restype = None
         self.lib.receipt_snapshot.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
@@ -606,6 +611,74 @@ def exercise(endpoint, herald):
               and endpoint.leased_canonical(f,1) is None and endpoint.receipt() == panic,
               "retired lease must immediately refuse even before audio")
         record("legacy panic then immediate read lease revocation", pcm)
+        # Strict transport-facing ingress is distinct from the standalone
+        # origin-zero helper. Test invalid inputs before and during FIFO pressure.
+        connect()
+        g = lib.typed_begin()
+        check(g > f, "fresh strict ingress lease")
+        pcm = endpoint.pcm(4)
+        check(pcm["nonzero"] == 0, "muted before strict ingress")
+
+        def reject_strict(revision):
+            saved = (endpoint.state(), endpoint.parameter_state(), endpoint.receipt(),
+                     [endpoint.canonical(i) for i in range(4)])
+            bad = [(0,60,0),(f,60,0),(g,35,0),(g,85,0),(g,316,0),
+                   (g,0xffffffff,0),(g,60,1)]
+            if herald:
+                bad.append((g,60,2))
+            for token, n, missing in bad:
+                check(lib.typed_submit_note(token,revision,n,missing) == 0,
+                      "strict ingress accepted invalid lease/note/pointer")
+                check((endpoint.state(), endpoint.parameter_state(), endpoint.receipt(),
+                       [endpoint.canonical(i) for i in range(4)]) == saved,
+                      "strict refusal changed FIFO/overflow/canonical/command/audio")
+            return len(bad)
+
+        refused = reject_strict(16389)
+        record("strict ingress refuses invalid inputs with empty FIFO", pcm)
+        results[-1]["refusals"] = refused
+        start_id = endpoint.state()["event_id"]
+        check(lib.typed_submit_note(g,16389,36,0) == 1, "lower note boundary")
+        batch(note(68))
+        check(endpoint.state()["event_id"] == start_id + 2, "TCP note between typed events")
+        check(lib.typed_submit_note(g,16390,84,0) == 1, "upper note boundary")
+        check(lib.typed_submit_note(g,16391,60,0) == 1, "fourth FIFO entry")
+        full = endpoint.state()
+        check(full["wr"] - full["rd"] == 4, "mixed FIFO not full")
+        refused = reject_strict(16392)
+        saved_parameter = endpoint.parameter_state()
+        saved_audio = endpoint.receipt()
+        saved_canonical = [endpoint.canonical(i) for i in range(4)]
+        check(lib.typed_submit_note(g,16392,60,0) == 3, "valid full FIFO not BUSY")
+        check(endpoint.state() == dict(full,overflow=full["overflow"]+1)
+              and endpoint.parameter_state() == saved_parameter
+              and endpoint.receipt() == saved_audio
+              and [endpoint.canonical(i) for i in range(4)] == saved_canonical,
+              "BUSY changed more than overflow counter")
+
+        for offset, (expected_note, origin) in enumerate(((36,g),(68,0),(84,g),(60,g)),1):
+            pcm = endpoint.pcm(1)
+            r = endpoint.leased_audio(g)
+            check(pcm["nonzero"] > 0 and r is not None and r["event_id"] == start_id+offset
+                  and r["owner"] == expected_note and r["event_origin"] == origin
+                  and r["active_origin"] == origin and r["pending"] == 4-offset,
+                  "mixed strict/legacy FIFO order or boundary owner")
+            if herald and origin:
+                check(r["revision"] == {1:16389,3:16390,4:16391}[offset],
+                      "strict FIFO lost full-width revision")
+            record("strict mixed FIFO audio step "+str(offset), pcm)
+            if offset == 1:
+                results[-1]["full_fifo_refusals"] = refused
+                results[-1]["valid_full_fifo_busy"] = True
+        drop()
+        pcm = endpoint.pcm(4)
+        r = endpoint.leased_audio(g)
+        check(pcm["nonzero"] == 0 and r["muted"] and r["active_origin"] == 0
+              and r["event_id"] == start_id+4 and r["event_origin"] == g,
+              "legacy panic after strict mixed FIFO")
+        check(lib.typed_end(g) == 1 and endpoint.leased_audio(g) is None,
+              "strict lease not revoked")
+        record("strict mixed FIFO legacy panic and retirement", pcm)
         return {"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
     finally:
