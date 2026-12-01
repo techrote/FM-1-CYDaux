@@ -21,13 +21,13 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "78c8a7be2086d1f4205964e4465a11e739b713ed",
-    "platform/companion/population_endpoint.h": "4c52d507ce319dd6956c33e870cb64f805ca44c7",
+    "instruments/tts_population/fm1_app.h": "d4f6d64ccd44dc2f9187d5c6b9f16a54c68364e2",
+    "platform/companion/population_endpoint.h": "a4f0630fff4b80240dfe99bed3919bd6869522f3",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "321593f9e2d74f4a2dd1d9904571073284d02a7d"
+REV = "7ea0a10c614c87365ef577f8bd1e906617e8c178"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -76,6 +76,11 @@ int typed_submit_note(uint32_t token,uint16_t revision,unsigned note,unsigned mi
     return population_companion_submit_chimera(token,missing?0:&p,c,note);
 #endif
 }
+#ifndef POP_HERALD
+int typed_text(uint32_t token,unsigned mode,const char *data,size_t length,unsigned note){
+    return population_companion_submit_text(token,mode,data,length,note);
+}
+#endif
 int typed_submit(uint32_t token,uint16_t revision){
     return typed_submit_note(token,revision,60,0);
 }
@@ -168,6 +173,9 @@ class AudioEndpoint(Endpoint):
         self.lib.typed_rate.restype = ctypes.c_int
         self.lib.parameter_snapshot.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
         self.lib.parameter_snapshot.restype = None
+        if hasattr(self.lib, "typed_text"):
+            self.lib.typed_text.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
+            self.lib.typed_text.restype = ctypes.c_int
         self.lib.typed_submit.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
         self.lib.typed_submit.restype = ctypes.c_int
         self.lib.typed_submit_note.argtypes = [ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint, ctypes.c_uint]
@@ -806,6 +814,71 @@ def exercise(endpoint, herald):
               and terminal["active_origin"] == 0 and lib.typed_end(i) == 1,
               "legacy disconnect after native panic failed release")
         record("TCP disconnect after native panic recovery", pcm)
+
+        # Direct native text-commit seam interleaved with real authenticated
+        # TCP MIDI. These calls are not a new transport or wire protocol.
+        check(hasattr(lib,"typed_text") == (not herald), "fixture text availability")
+        if not herald:
+            connect()
+            j = lib.typed_begin()
+            check(j > i and endpoint.pcm(1)["nonzero"] == 0, "text lease precondition")
+
+            def submit_text(token, mode, raw, owner):
+                # Explicit byte count, no terminator, temporary caller storage.
+                buf = (ctypes.c_char * len(raw)).from_buffer_copy(raw)
+                result = lib.typed_text(token, mode, buf, len(raw), owner)
+                ctypes.memset(buf, 0, len(raw))
+                return result
+
+            batch((0xb0,18,127))
+            before = panic_snapshot()
+            for token,mode,raw,owner in ((i,0,b"hello",60),(j,0,b"hel\x00lo",60),
+                                        (j,2,b"AA1",60)):
+                check(submit_text(token,mode,raw,owner) == 0 and panic_snapshot() == before,
+                      "invalid text changed mixed-route state")
+            start = endpoint.state()["event_id"]
+            # TCP control sets rate 200; text snapshots it before a later
+            # TCP control and note. Use a vowel-led phrase for early PCM.
+            check(submit_text(j,0,b"a voice",57) == 1,
+                  "valid length-delimited text refused")
+            check(endpoint.state()["event_id"] == start+1
+                  and endpoint.receipt() == before[2], "text fabricated audio receipt")
+            batch((0xb0,18,0),note(69))
+            check(endpoint.state()["wr"]-endpoint.state()["rd"] == 2,
+                  "mixed text and TCP FIFO")
+            pcm = endpoint.pcm(1)
+            r = endpoint.leased_audio(j)
+            check(pcm["nonzero"] > 0 and r is not None and r["event_id"] == start+1
+                  and r["owner"] == 57 and r["pitch"] == 57 and r["rate"] == 200
+                  and r["event_origin"] == j and r["active_origin"] == j
+                  and r["pending"] == 1, "text admission snapshot lost across TCP control")
+            record("native text captures TCP controls before subsequent legacy note", pcm)
+            pcm = endpoint.pcm(1)
+            r = endpoint.leased_audio(j)
+            check(pcm["nonzero"] > 0 and r is not None and r["event_id"] == start+2
+                  and r["owner"] == 69 and r["rate"] == 50
+                  and r["event_origin"] == 0 and r["active_origin"] == 0,
+                  "TCP note did not follow native text")
+            record("legacy TCP note follows native text in FIFO", pcm)
+            check(submit_text(j,1,b"AA1 IY2 UW1",74) == 1, "phoneme commit refused")
+            pcm = endpoint.pcm(1)
+            r = endpoint.leased_audio(j)
+            check(pcm["nonzero"] > 0 and r is not None and r["owner"] == 74
+                  and r["pitch"] == 74 and r["event_origin"] == j
+                  and r["active_origin"] == j, "native phoneme commit did not produce PCM")
+            record("native phoneme commit after TCP note", pcm)
+            drop()
+            pcm = endpoint.pcm(4)
+            # TCP owned a note; disconnect must globally panic, even though
+            # the native phoneme event is the currently sounding owner.
+            r = endpoint.leased_audio(j)
+            check(pcm["nonzero"] == 0 and r is not None and r["muted"]
+                  and r["active_origin"] == 0, "text exchange disconnect not silent")
+            check(lib.typed_end(j) == 1, "text lease retirement")
+            before = panic_snapshot()
+            check(submit_text(j,0,b"hello",60) == 0 and panic_snapshot() == before,
+                  "retired text lease changed state")
+            record("text exchange disconnect and retired lease refusal", pcm)
 
         return {"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
