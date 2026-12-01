@@ -21,13 +21,13 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "8a24848fede86462820d21c95618db3e5b19c7e1",
+    "instruments/tts_population/fm1_app.h": "714c5d8d0d6435549f5a352fdd3a7d1db1ea544a",
     "platform/companion/population_endpoint.h": "5a96a97702c3fdbfea83975ff7e12e509d07f041",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "de2c5ba068b1969dcb64ea82cc902b3109836dff"
+REV = "3537179d332ccc556fce7ebcae525f6cdacb9602"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -74,6 +74,56 @@ int typed_submit_note(uint32_t token,uint16_t revision,unsigned note,unsigned mi
     if(vf_plan_phonemes(&p,"AA1 IY2 UW1")!=0)return POP_REFUSED;
     CvControls c=wanted.controls;c.pitch=60;
     return population_companion_submit_chimera(token,missing?0:&p,c,note);
+#endif
+}
+/* Fault injection at the trusted native test boundary; not a wire codec.
+ * Start from otherwise valid plans/events so each fault is isolated. */
+unsigned structural_fault_count(void){
+#ifdef POP_HERALD
+    return 14;
+#else
+    return 7;
+#endif
+}
+int typed_structural_fault(uint32_t token,uint16_t revision,unsigned fault){
+#ifdef POP_HERALD
+    ShEvent e={SH_VERSION,1,SH_CONFLICT,2,1,revision,0};
+    ShPolicy p={SH_ABSTRACT,60,100,0,0};
+    switch(fault){
+    case 0:e.version=0;break;
+    case 1:e.source=SH_SOURCES;break;
+    case 2:e.kind=SH_KIND_COUNT;break;
+    case 3:e.urgency=4;break;
+    case 4:e.certainty=4;break;
+    case 5:e.revision=0;break;
+    case 6:e.reference=1;break;
+    case 7:e.kind=SH_ACK;break;
+    case 8:e.kind=SH_CHANGE;e.reference=e.revision;break;
+    case 9:p.style=SH_STYLE_COUNT;break;
+    case 10:p.pitch=35;break;
+    case 11:p.rate=201;break;
+    case 12:e.kind=SH_CANCEL;e.reference=e.revision+1;break;
+    case 13:e.reference=1;return population_companion_submit_policy(token,&e,
+        SH_ABSTRACT,60,100,60,POP_HERALD_DEFAULT,0,0);
+    default:return -1;
+    }
+    return population_companion_submit_herald(token,&e,&p,60);
+#else
+    (void)revision;
+    vf_plan p;
+    if(vf_plan_phonemes(&p,"AA1 IY2 UW1")!=0)return -1;
+    CvControls c=wanted.controls;c.pitch=60;c.rate=100;
+    switch(fault){
+    case 0:c.pitch=35;break;
+    case 1:c.rate=201;break;
+    case 2:p.truncated=1;break;
+    case 3:p.count=0;break;
+    case 4:p.count=VF_MAX_SEGMENTS+1u;break;
+    case 5:p.segments[0].phoneme=VF_PH_COUNT;break;
+    case 6:p.segments[0].duration_ms=0;break;
+    default:return -1;
+    }
+    return population_companion_submit_chimera(token,&p,c,60);
 #endif
 }
 #ifdef POP_HERALD
@@ -198,6 +248,10 @@ class AudioEndpoint(Endpoint):
                 ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
                 ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t]
             self.lib.typed_policy.restype = ctypes.c_int
+        self.lib.structural_fault_count.argtypes = []
+        self.lib.structural_fault_count.restype = ctypes.c_uint
+        self.lib.typed_structural_fault.argtypes = [ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint]
+        self.lib.typed_structural_fault.restype = ctypes.c_int
         self.lib.typed_submit.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
         self.lib.typed_submit.restype = ctypes.c_int
         self.lib.typed_submit_note.argtypes = [ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint, ctypes.c_uint]
@@ -667,9 +721,26 @@ def exercise(endpoint, herald):
                       "strict refusal changed FIFO/overflow/canonical/command/audio")
             return len(bad)
 
+        def reject_structural(revision):
+            # The actual TCP bridge also owns live entries in this FIFO.
+            # Refusal must not touch them or counterfeit BUSY/overflow.
+            snapshot = (endpoint.state(), endpoint.parameter_state(), endpoint.receipt(),
+                        [endpoint.canonical(i) for i in range(4)])
+            count = lib.structural_fault_count()
+            check(count == (14 if herald else 7), "structural fault inventory")
+            for fault in range(count):
+                check(lib.typed_structural_fault(g,revision,fault) == 0,
+                      "structural fault not REFUSED: "+str(fault))
+                check((endpoint.state(), endpoint.parameter_state(), endpoint.receipt(),
+                       [endpoint.canonical(i) for i in range(4)]) == snapshot,
+                      "structural fault mutated mixed route: "+str(fault))
+            return count
+
         refused = reject_strict(16389)
+        structural_empty = reject_structural(16389)
         record("strict ingress refuses invalid inputs with empty FIFO", pcm)
         results[-1]["refusals"] = refused
+        results[-1]["structural_refusals"] = structural_empty
         start_id = endpoint.state()["event_id"]
         check(lib.typed_submit_note(g,16389,36,0) == 1, "lower note boundary")
         batch(note(68))
@@ -679,6 +750,7 @@ def exercise(endpoint, herald):
         full = endpoint.state()
         check(full["wr"] - full["rd"] == 4, "mixed FIFO not full")
         refused = reject_strict(16392)
+        structural_full = reject_structural(16392)
         saved_parameter = endpoint.parameter_state()
         saved_audio = endpoint.receipt()
         saved_canonical = [endpoint.canonical(i) for i in range(4)]
@@ -701,6 +773,10 @@ def exercise(endpoint, herald):
                       "strict FIFO lost full-width revision")
             record("strict mixed FIFO audio step "+str(offset), pcm)
             if offset == 1:
+                # With one actual queued event drained, the same malformed
+                # inputs must still be REFUSED without altering remaining PCM.
+                results[-1]["full_fifo_structural_refusals"] = structural_full
+                results[-1]["partially_drained_structural_refusals"] = reject_structural(16392)
                 results[-1]["full_fifo_refusals"] = refused
                 results[-1]["valid_full_fifo_busy"] = True
         drop()
