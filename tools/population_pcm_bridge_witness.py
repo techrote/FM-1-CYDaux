@@ -1,5 +1,5 @@
 """Real TCP bridge + exact #58 standalone foreground/FIFO/audio on a native host.
-Actual native canonical/audio receipts and mixed local typed-origin/legacy TCP fault witness.\nNo USB, UI, registered profiles, CY1, target timing or independent QA claim.
+Actual native canonical/audio receipts and mixed local typed-origin/legacy TCP fault witness.\nIncludes a test-only CY1 lifecycle envelope bound to actual native speech leases.\nNo USB, UI, registered population profiles, typed wire semantics, target timing or independent QA claim.
 Run: python tools/population_pcm_bridge_witness.py /path/to/VIBEWARE --cc gcc
 """
 import argparse
@@ -26,11 +26,15 @@ TARGET = {
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
+    "platform/companion/cyd_endpoint.c": "4b8f008fd53d128015d82a08a6e4f01ea98086f8",
+    "platform/companion/cyd_endpoint.h": "8c5ca9a05a8b2994c18221ecf08c23255e288845",
 }
-REV = "3537179d332ccc556fce7ebcae525f6cdacb9602"
+REV = "de41d9d2cb2a5cef00ed1bc21ab63f6d3061f0d5"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
+#include <assert.h>
+#include "cyd_endpoint.h"
 #include "population_endpoint.h"
 #include "population_receipt.h"
 #include "population_origin.h"
@@ -195,6 +199,46 @@ int canonical_snapshot(unsigned source_index,uint32_t *out){
 #else
     (void)source_index;(void)out;return 0;
 #endif
+}
+/* Test-only envelope: existing Xenoresonator identity selects the decoder
+ * lifecycle only. No population profile, parameter or note mapping, and
+ * absolutely no synthetic State reply. Native events stay direct calls. */
+static CydEndpoint lifecycle;
+static uint32_t life_token,life_wire,life_opens,life_closes;
+static int life_open(void *context,uint32_t wire){
+    (void)context;
+    uint32_t token=population_companion_begin();
+    if(!token)return 0;
+    assert(!life_token&&!life_wire);
+    life_token=token;life_wire=wire;life_opens++;return 1;
+}
+static void life_close(void *context,uint32_t wire){
+    (void)context;
+    assert(life_wire==wire&&life_token);
+    assert(population_companion_end(life_token));
+    life_wire=0;life_token=0;life_closes++;
+}
+static int life_apply(void *context,uint8_t op,const uint8_t *payload){
+    (void)context;(void)payload;
+    return op==CYD_PANIC&&population_companion_panic(life_token);
+}
+int lifecycle_init(void){
+    return cyd_endpoint_init_lifecycle(&lifecycle,CYD_XENORESONATOR,1,0,
+                                      life_apply,0,life_open,life_close);
+}
+int lifecycle_receive(const uint8_t *data,size_t len,uint32_t now){
+    uint8_t reply[CYD_ENDPOINT_MAX_FRAME];size_t n=0;
+    if(!cyd_endpoint_receive(&lifecycle,data,len,now,reply,&n))return -1;
+    if(!n)return 0;
+    assert(n==15u+reply[13]);
+    return reply[6]==CYD_ERROR?100+reply[14]:reply[6];
+}
+void lifecycle_tick(uint32_t now){cyd_endpoint_tick(&lifecycle,now);}
+void lifecycle_disconnect(void){cyd_endpoint_disconnect(&lifecycle);}
+void lifecycle_snapshot(uint32_t *out){
+    uint32_t values[]={life_token,lifecycle.session,lifecycle.last_ms,
+        lifecycle.reply_pending,life_opens,life_closes,lifecycle.expired};
+    memcpy(out,values,sizeof values);
 }
 void snapshot(uint32_t *o){
     uint32_t s[]={wr,rd,overflow,event_id,applied_event,wanted.serial,applied_serial,
@@ -1146,6 +1190,111 @@ def exercise(endpoint, herald):
                   "retired policy lease changed state")
             record("Herald policy disconnect and retired lease refusal", pcm)
 
+        # Bind the actual new shared CY1 decoder to native generation acquire,
+        # retirement and panic, while leaving all musical payloads native/TCP.
+        # The existing profile identity is a test envelope ONLY. No state read
+        # callback or registered population profile is supplied.
+        connect()
+        lib.lifecycle_init.argtypes = []
+        lib.lifecycle_init.restype = ctypes.c_int
+        lib.lifecycle_receive.argtypes = [ctypes.c_void_p,ctypes.c_size_t,ctypes.c_uint32]
+        lib.lifecycle_receive.restype = ctypes.c_int
+        lib.lifecycle_tick.argtypes = [ctypes.c_uint32]
+        lib.lifecycle_tick.restype = None
+        lib.lifecycle_disconnect.argtypes = []
+        lib.lifecycle_disconnect.restype = None
+        lib.lifecycle_snapshot.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
+        lib.lifecycle_snapshot.restype = None
+
+        def lifecycle_state():
+            v = (ctypes.c_uint32 * 7)()
+            lib.lifecycle_snapshot(v)
+            return tuple(v)
+
+        def cy(op, wire, seq, now, payload=()):
+            raw = bytes([0xf0,0x7d,ord("C"),ord("Y"),1,0,op]
+                        + [(wire >> (7*x)) & 127 for x in range(4)]
+                        + [seq & 127,(seq >> 7) & 127,len(payload)]
+                        + list(payload) + [0xf7])
+            return lib.lifecycle_receive(raw,len(raw),now)
+
+        check(lib.lifecycle_init() == 1, "test lifecycle init")
+        blocker = lib.typed_begin()
+        check(blocker and cy(1,101,0,10,(2,)) == 103
+              and lifecycle_state() == (0,0,0,0,0,0,0),
+              "discovery must refuse an occupied native lease")
+        check(lib.typed_end(blocker) == 1, "retire external blocker")
+        check(cy(1,101,0,20,(99,)) == 104 and lifecycle_state()[4] == 0,
+              "mismatched profile acquired native lease")
+        check(cy(1,101,0,100,(2,)) == 2, "identity after actual native acquire")
+        generation = lifecycle_state()[0]
+        check(generation > blocker and generation != 101
+              and endpoint.leased_audio(generation) is None,
+              "wire session must not be native generation or fabricate receipt")
+        check(cy(1,101,0,1200,(2,)) == 2
+              and lifecycle_state() == (generation,101,100,0,1,0,0),
+              "duplicate discovery reacquired or renewed lease")
+        check(lib.typed_submit(generation,17000) == 1, "lifecycle-owned native speech")
+        pcm = endpoint.pcm(1)
+        r = endpoint.leased_audio(generation)
+        check(pcm["nonzero"] > 0 and r is not None and r["active_origin"] == generation,
+              "lifecycle lease did not own actual PCM")
+        record("CY1 test envelope acquires native speech ownership", pcm)
+        check(cy(3,101,1,1201) == 0 and lifecycle_state()[3] == 1,
+              "accepted GET_STATE did not queue pending reply")
+        lib.lifecycle_tick(2700)
+        check(lifecycle_state()[0] == generation, "early expiry")
+        lib.lifecycle_tick(2701)
+        lib.lifecycle_disconnect()
+        check(lifecycle_state() == (0,0,1201,0,1,1,1)
+              and endpoint.leased_audio(generation) is None,
+              "expiry failed single retirement or pending reply discard")
+        pcm = endpoint.pcm(4)
+        check(pcm["nonzero"] == 0 and endpoint.receipt()["active_origin"] == 0,
+              "expiry did not retire native speech")
+        record("CY1 expiry retires native speech and pending reply", pcm)
+
+        check(cy(1,102,0,2800,(2,)) == 2, "fresh lifecycle discovery")
+        fresh_generation = lifecycle_state()[0]
+        check(fresh_generation > generation and endpoint.leased_audio(fresh_generation) is None,
+              "fresh wire session did not rotate native lease")
+        # A distinct real TCP note remains standalone origin zero.
+        batch(note(68))
+        pcm = endpoint.pcm(1)
+        r = endpoint.leased_audio(fresh_generation)
+        check(pcm["nonzero"] > 0 and r is not None and r["active_origin"] == 0
+              and r["owner"] == 68, "TCP standalone note under lifecycle lease")
+        historical = endpoint.receipt()
+        before = panic_snapshot()
+        check(cy(8,101,2,2801) == 103 and panic_snapshot() == before
+              and lib.typed_panic(generation) == 0 and panic_snapshot() == before,
+              "stale wire/native panic changed fresh standalone audio")
+        lib.lifecycle_disconnect()
+        lib.lifecycle_disconnect()
+        pcm = endpoint.pcm(1)
+        r = endpoint.receipt()
+        check(pcm["nonzero"] > 0 and r["active_origin"] == 0
+              and r["event_id"] == historical["event_id"]
+              and r["panic_serial"] == historical["panic_serial"]
+              and lifecycle_state()[4:6] == (2,2),
+              "opt-in disconnect globally cut unrelated TCP audio")
+        record("CY1 disconnect preserves independent TCP speech", pcm)
+
+        check(cy(1,103,0,3000,(2,)) == 2, "third lifecycle discovery")
+        third = lifecycle_state()[0]
+        check(third > fresh_generation and cy(8,103,1,3001) == 0,
+              "explicit CY1 panic not admitted")
+        pcm = endpoint.pcm(4)
+        r = endpoint.leased_audio(third)
+        check(pcm["nonzero"] == 0 and r is not None and r["muted"]
+              and lifecycle_state()[0] == third and lifecycle_state()[5] == 2,
+              "explicit panic must silence without retiring lease")
+        record("explicit CY1 panic is global but retains native lease", pcm)
+        lib.lifecycle_disconnect()
+        check(lifecycle_state()[4:6] == (3,3) and endpoint.leased_audio(third) is None,
+              "final lifecycle retirement")
+        drop()
+
         return {"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
     finally:
@@ -1181,12 +1330,13 @@ def main():
                             *(["-DPOP_HERALD"] if herald else []),
                             "-I"+str(source/"platform/companion"),"-I"+str(source/"platform/emulator"),
                             str(d/"driver.c"),str(source/"instruments/voxform/voxform.c"),
-                            str(source/"instruments/tts_population/population.c"),"-o",str(library)],check=True)
+                            str(source/"instruments/tts_population/population.c"),
+                            str(source/"platform/companion/cyd_endpoint.c"),"-o",str(library)],check=True)
             results.append(exercise(AudioEndpoint(library),herald))
         check(results[0]["cases"][0]["pcm"]["sha256"] != results[1]["cases"][0]["pcm"]["sha256"],
               "instrument audio alias")
         print(json.dumps({"target_revision":REV,"target_blobs":TARGET,"bridge_blobs":PINS,
-                          "scope":"localhost TCP legacy MIDI plus direct native typed/read lease fixture; actual foreground/FIFO/PCM; no typed wire binding/USB/CY1/UI/ISR",
+                          "scope":"localhost TCP legacy MIDI plus direct native typed/read lease fixture and actual CY1 test-only lifecycle envelope; actual foreground/FIFO/PCM; no registered population profile/typed wire binding/USB/UI/ISR",
                           "results":results},sort_keys=True,indent=2))
 
 
