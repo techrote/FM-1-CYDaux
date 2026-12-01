@@ -21,13 +21,13 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "2dfd531724af538a84904efe69c0de4666835610",
+    "instruments/tts_population/fm1_app.h": "78c8a7be2086d1f4205964e4465a11e739b713ed",
     "platform/companion/population_endpoint.h": "4c52d507ce319dd6956c33e870cb64f805ca44c7",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "c8eb33df7c956abfe6476bf9a603feca6a081cd8"
+REV = "321593f9e2d74f4a2dd1d9904571073284d02a7d"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -57,6 +57,7 @@ void render(int32_t *out,uint32_t n){app_audio(out,n);}
 /* Test-only native foreground calls. These are NOT decoded from TCP or MIDI. */
 uint32_t typed_begin(void){return population_companion_begin();}
 int typed_end(uint32_t token){return population_companion_end(token);}
+int typed_panic(uint32_t token){return population_companion_panic(token);}
 int typed_rate(uint32_t token,unsigned value){return population_companion_parameter(token,POP_RATE,value);}
 void parameter_snapshot(uint32_t *out){
     uint32_t v[]={wanted.version,slot,wr,wanted.controls.rate,wanted.mute};
@@ -161,6 +162,8 @@ class AudioEndpoint(Endpoint):
         self.lib.typed_begin.restype = ctypes.c_uint32
         self.lib.typed_end.argtypes = [ctypes.c_uint32]
         self.lib.typed_end.restype = ctypes.c_int
+        self.lib.typed_panic.argtypes = [ctypes.c_uint32]
+        self.lib.typed_panic.restype = ctypes.c_int
         self.lib.typed_rate.argtypes = [ctypes.c_uint32, ctypes.c_uint]
         self.lib.typed_rate.restype = ctypes.c_int
         self.lib.parameter_snapshot.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
@@ -679,6 +682,86 @@ def exercise(endpoint, herald):
         check(lib.typed_end(g) == 1 and endpoint.leased_audio(g) is None,
               "strict lease not revoked")
         record("strict mixed FIFO legacy panic and retirement", pcm)
+        # The new native panic is global, but does not retire the native lease
+        # or disconnect the real authenticated TCP client. Unlike the native
+        # counter-wrap fixture, exercise the existing TCP parser and client.
+        connect()
+        h = lib.typed_begin()
+        check(h > g and endpoint.pcm(4)["nonzero"] == 0, "fresh panic lease")
+        batch(note(63))
+        pcm = endpoint.pcm(4)
+        live = endpoint.leased_audio(h)
+        check(pcm["nonzero"] > 0 and live is not None and live["owner"] == 63
+              and live["active_origin"] == 0 and live["event_origin"] == 0,
+              "legacy TCP speech before native panic")
+        record("live authenticated TCP speech before native panic", pcm)
+
+        def panic_snapshot():
+            return (endpoint.state(), endpoint.parameter_state(), endpoint.receipt(),
+                    [endpoint.canonical(j) for j in range(4)])
+
+        saved = panic_snapshot()
+        for stale in (0,g):
+            check(lib.typed_panic(stale) == 0 and panic_snapshot() == saved,
+                  "invalid native panic disturbed current TCP audio")
+        check(lib.typed_panic(h) == 1, "live native global panic refused")
+        stopped = endpoint.state()
+        check(stopped["serial"] == saved[0]["serial"]+1
+              and stopped["cutoff"] == saved[0]["wr"]
+              and stopped["wr"] == saved[0]["wr"]
+              and endpoint.receipt() == live and endpoint.leased_audio(h) == live
+              and [endpoint.canonical(j) for j in range(4)] == saved[3],
+              "native panic falsified audio receipt or canonical history")
+        # A real TCP control arriving after panic must not itself restart sound.
+        batch((0xb0,18,0))
+        check(endpoint.parameter_state()["rate"] == 50
+              and endpoint.parameter_state()["mute"] == 1
+              and endpoint.receipt() == live, "post-panic TCP CC admission")
+        pcm = endpoint.pcm(4)
+        quiet = endpoint.leased_audio(h)
+        check(pcm["nonzero"] == 0 and quiet is not None and quiet["muted"]
+              and quiet["rate"] == 50 and quiet["panic_serial"] == stopped["serial"]
+              and quiet["event_id"] == live["event_id"] and quiet["active_origin"] == 0
+              and quiet["active"] == 0 and quiet["companion_epoch"] == h,
+              "native panic plus TCP CC failed exact silence or lease retention")
+        record("native global panic and same-socket TCP control remain silent", pcm)
+
+        # The same TCP session can immediately play again without renegotiation.
+        batch(note(71))
+        pcm = endpoint.pcm(4)
+        fresh = endpoint.leased_audio(h)
+        check(pcm["nonzero"] > 0 and fresh is not None and fresh["owner"] == 71
+              and fresh["event_id"] == live["event_id"]+1
+              and fresh["panic_serial"] == quiet["panic_serial"]
+              and fresh["event_origin"] == 0 and fresh["active_origin"] == 0
+              and not fresh["muted"], "same authenticated TCP session failed restart")
+        record("same TCP session restarts after native global panic", pcm)
+
+        # Delayed native panic must not cut the restarted legacy audio, even
+        # in the foreground/audio gap during a fresh native lease transition.
+        check(lib.typed_end(h) == 1, "retire panic lease")
+        i = lib.typed_begin()
+        check(i > h and endpoint.leased_audio(i) is None, "new panic lease boundary")
+        saved = panic_snapshot()
+        check(lib.typed_panic(h) == 0 and panic_snapshot() == saved,
+              "retired native panic altered fresh lease or legacy note")
+        pcm = endpoint.pcm(1)
+        fresh_i = endpoint.leased_audio(i)
+        check(pcm["nonzero"] > 0 and fresh_i is not None and fresh_i["owner"] == 71
+              and fresh_i["event_id"] == fresh["event_id"]
+              and fresh_i["panic_serial"] == fresh["panic_serial"]
+              and fresh_i["active_origin"] == 0,
+              "stale native panic cut legacy audio during lease rotation")
+        record("retired native panic cannot cut recovered TCP audio", pcm)
+        drop()
+        pcm = endpoint.pcm(4)
+        terminal = endpoint.leased_audio(i)
+        check(pcm["nonzero"] == 0 and terminal is not None and terminal["muted"]
+              and terminal["event_id"] == fresh_i["event_id"]
+              and terminal["active_origin"] == 0 and lib.typed_end(i) == 1,
+              "legacy disconnect after native panic failed release")
+        record("TCP disconnect after native panic recovery", pcm)
+
         return {"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
     finally:
