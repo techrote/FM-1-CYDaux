@@ -1561,13 +1561,23 @@ def exercise(endpoint, herald, controller):
             connect()
             lease = lib.typed_begin()
             check(lease != 0, "payload lease acquisition")
-            src = next((i for i in range(4) if endpoint.canonical(i) is None),None)
-            check(src is not None, "payload witness needs an unused canonical source")
+            # The cumulative TCP campaign has already touched all four
+            # sources. Select one whose canonical revision can still advance
+            # to the test boundary; do not reset the actual planner.
+            prior = [endpoint.canonical(i) for i in range(4)]
+            src = next((i for i,v in enumerate(prior) if v is None or v["revision"] < 16384),None)
+            check(src is not None, "payload witness needs a nonterminal canonical source")
             reply = (ctypes.c_uint8*12)()
             decoded = (ctypes.c_uint32*8)(*[999]*8)
-            check(lib.wire_canonical(lease,src,reply) == 0
-                  and controller.controller_canonical(reply,0,src,decoded) == 0
+            check(controller.controller_canonical(reply,0,src,decoded) == 0
                   and list(decoded) == [999]*8, "unseen canonical misrepresented")
+            n = lib.wire_canonical(lease,src,reply)
+            if prior[src] is None:
+                check(n == 0, "unseen target source returned data")
+            else:
+                check(n == 12 and controller.controller_canonical(reply,n,src,decoded) == 1
+                      and list(decoded) == [prior[src][k] for k in CANONICAL_KEYS],
+                      "existing target canonical observation changed")
             request = (ctypes.c_uint8*16)()
             def encode(kind,rev,ref):
                 check(controller.controller_default(src,kind,rev,ref,4,84,200,36,request) == 1,
