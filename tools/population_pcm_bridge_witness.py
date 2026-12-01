@@ -21,13 +21,13 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "28d23eb70b1bfb91005a02c248a12371010b5a31",
+    "instruments/tts_population/fm1_app.h": "ece9484f7f426375078a7273cd081fd3d812e213",
     "platform/companion/population_endpoint.h": "4c52d507ce319dd6956c33e870cb64f805ca44c7",
-    "platform/companion/population_receipt.h": "dd58e34ebaad916af87becd36495ff8d03f6e3bc",
+    "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
     "platform/emulator/rate.h": "5f568b0e76df2f1082c5b6c037617674c95c5629",
 }
-REV = "c6bbc6203b9dd00c375e29e128491739c53e2183"
+REV = "212f87dc7da196205885ba376601801ee1b18566"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -76,15 +76,43 @@ int typed_submit(uint32_t token,uint16_t revision){
 #endif
 }
 /* Named native fields only, not a wire ABI. */
-int receipt_snapshot(uint32_t *out){
-    PopAppliedReceipt r;
-    if(!read_audio_receipt(&r))return 0;
+static void receipt_fields(PopAppliedReceipt r,uint32_t *out){
     uint32_t v[]={r.event_valid,r.event_id,r.event_version,r.command_version,
         r.panic_serial,r.pending,r.active,r.owner,r.muted,
         r.event.version,r.event.source,r.event.kind,r.event.urgency,r.event.certainty,
         r.event.revision,r.event.reference,r.controls.pitch,r.controls.rate,
-        r.controls.formant,r.controls.identity,r.controls.breath,r.controls.effort,r.controls.roughness,r.event_origin,r.active_origin};
+        r.controls.formant,r.controls.identity,r.controls.breath,r.controls.effort,r.controls.roughness,r.event_origin,r.active_origin,r.companion_epoch};
+    memcpy(out,v,sizeof v);
+}
+int receipt_snapshot(uint32_t *out){
+    PopAppliedReceipt r;
+    if(!read_audio_receipt(&r))return 0;
+    receipt_fields(r,out);return 1;
+}
+int lease_audio(uint32_t token,uint32_t *out){
+    PopAppliedReceipt r; unsigned char before[sizeof r];
+    memset(&r,0xa5,sizeof r);memcpy(before,&r,sizeof r);
+    if(!population_companion_read_audio(token,&r))return memcmp(before,&r,sizeof r)?-1:0;
+    receipt_fields(r,out);return 1;
+}
+int lease_audio_null(uint32_t token){return population_companion_read_audio(token,0);}
+int lease_canonical(uint32_t token,unsigned src,uint32_t *out){
+#ifdef POP_HERALD
+    PopCanonicalReceipt r; unsigned char before[sizeof r];
+    memset(&r,0xa5,sizeof r);memcpy(before,&r,sizeof r);
+    if(!population_companion_read_canonical(token,src,&r))return memcmp(before,&r,sizeof r)?-1:0;
+    uint32_t v[]={r.active,r.event.version,r.event.source,r.event.kind,r.event.urgency,r.event.certainty,r.event.revision,r.event.reference};
     memcpy(out,v,sizeof v);return 1;
+#else
+    (void)token;(void)src;(void)out;return 0;
+#endif
+}
+int lease_canonical_null(uint32_t token){
+#ifdef POP_HERALD
+    return population_companion_read_canonical(token,0,0);
+#else
+    (void)token;return 0;
+#endif
 }
 int canonical_snapshot(unsigned source_index,uint32_t *out){
 #ifdef POP_HERALD
@@ -114,7 +142,7 @@ KEYS = "wr rd overflow event_id applied_event serial applied_serial active owner
 
 RECEIPT_KEYS = ("event_valid event_id event_version command_version panic_serial pending active owner muted "
                 "version source kind urgency certainty revision reference pitch rate formant identity "
-                "breath effort roughness event_origin active_origin").split()
+                "breath effort roughness event_origin active_origin companion_epoch").split()
 CANONICAL_KEYS = "active version source kind urgency certainty revision reference".split()
 
 
@@ -142,6 +170,13 @@ class AudioEndpoint(Endpoint):
         self.lib.receipt_snapshot.restype = ctypes.c_int
         self.lib.canonical_snapshot.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_uint32)]
         self.lib.canonical_snapshot.restype = ctypes.c_int
+        self.lib.lease_audio.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+        self.lib.lease_audio.restype = ctypes.c_int
+        self.lib.lease_canonical.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint32)]
+        self.lib.lease_canonical.restype = ctypes.c_int
+        for fn in (self.lib.lease_audio_null, self.lib.lease_canonical_null):
+            fn.argtypes = [ctypes.c_uint32]
+            fn.restype = ctypes.c_int
 
     def state(self):
         values = (ctypes.c_uint32 * len(KEYS))()
@@ -160,6 +195,24 @@ class AudioEndpoint(Endpoint):
     def canonical(self, source):
         v = (ctypes.c_uint32 * len(CANONICAL_KEYS))()
         return dict(zip(CANONICAL_KEYS, v)) if self.lib.canonical_snapshot(source, v) else None
+
+    def leased_audio(self, token):
+        v = (ctypes.c_uint32 * len(RECEIPT_KEYS))(*([0xa5a5a5a5] * len(RECEIPT_KEYS)))
+        status = self.lib.lease_audio(token, v)
+        check(status in (0,1), "native audio refusal modified output")
+        if not status:
+            check(all(x == 0xa5a5a5a5 for x in v), "audio refusal leaked output")
+            return None
+        return dict(zip(RECEIPT_KEYS, v))
+
+    def leased_canonical(self, token, source):
+        v = (ctypes.c_uint32 * len(CANONICAL_KEYS))(*([0xa5a5a5a5] * len(CANONICAL_KEYS)))
+        status = self.lib.lease_canonical(token, source, v)
+        check(status in (0,1), "native canonical refusal modified output")
+        if not status:
+            check(all(x == 0xa5a5a5a5 for x in v), "canonical refusal leaked output")
+            return None
+        return dict(zip(CANONICAL_KEYS, v))
 
     def pcm(self, blocks):
         samples = []
@@ -484,6 +537,75 @@ def exercise(endpoint, herald):
               "retired typed speech or fresh TCP rate incorrect")
         record("fresh TCP rate survives stale native generation", pcm)
         drop()
+
+        # Consume the production transport-facing native read seam, not only
+        # unrestricted diagnostic readback. Tokens are still test-only native calls.
+        connect()
+        history = endpoint.receipt()
+        e = lib.typed_begin()
+        check(e > d and endpoint.leased_audio(e) is None, "new lease read before audio epoch")
+        check(endpoint.leased_audio(0) is None and endpoint.leased_audio(d) is None
+              and lib.lease_audio_null(e) == 0, "invalid lease read")
+        check(endpoint.leased_canonical(e,4) is None and endpoint.leased_canonical(d,1) is None
+              and endpoint.leased_canonical(0,1) is None and lib.lease_canonical_null(e) == 0,
+              "invalid canonical read")
+        if herald:
+            check(endpoint.leased_canonical(e,1) == endpoint.canonical(1)
+                  and endpoint.leased_canonical(e,1)["revision"] == 16387,
+                  "foreground canonical survives new lease before audio")
+        check(lib.typed_end(e) == 1, "retire before audio")
+        f = lib.typed_begin()
+        check(f > e and endpoint.leased_audio(e) is None and endpoint.leased_audio(f) is None,
+              "retired or not yet observed lease")
+        batch((0xb0,18,0))
+        check(endpoint.leased_audio(f) is None and endpoint.receipt() == history,
+              "TCP command or lease begin fabricated audio readback")
+        pcm = endpoint.pcm(4)
+        current = endpoint.leased_audio(f)
+        check(pcm["nonzero"] == 0 and current == endpoint.receipt()
+              and current["companion_epoch"] == f and current["event_origin"] == d
+              and current["event_id"] == history["event_id"] and current["rate"] == 50
+              and current["active_origin"] == 0, "observed epoch not historical event origin")
+        record("new read lease after TCP command and audio boundary", pcm)
+
+        old_wr = endpoint.state()["wr"]
+        batch(note(63))
+        check(endpoint.state()["wr"] == old_wr + 1 and endpoint.leased_audio(f) == current,
+              "legacy note admission must not fabricate readback")
+        if herald:
+            check(endpoint.leased_canonical(f,3) == endpoint.canonical(3),
+                  "live canonical foreground receipt")
+        pcm = endpoint.pcm(4)
+        legacy = endpoint.leased_audio(f)
+        check(pcm["nonzero"] > 64 and legacy == endpoint.receipt()
+              and legacy["event_origin"] == 0 and legacy["active_origin"] == 0
+              and legacy["companion_epoch"] == f and legacy["event_id"] != current["event_id"],
+              "legacy audio receipt through live native read lease")
+        record("actual TCP note observed under independent read lease", pcm)
+
+        check(lib.typed_submit(f,16388) == 1 and endpoint.leased_audio(f) == legacy,
+              "typed admission fabricated audio readback")
+        if herald:
+            check(endpoint.leased_canonical(f,1)["revision"] == 16388,
+                  "canonical full-width revision before audio")
+        pcm = endpoint.pcm(4)
+        typed = endpoint.leased_audio(f)
+        check(pcm["nonzero"] > 64 and typed == endpoint.receipt()
+              and typed["companion_epoch"] == f and typed["active_origin"] == f
+              and typed["event_origin"] == f and typed["event_id"] != legacy["event_id"],
+              "typed audio receipt after actual audio boundary")
+        record("fresh typed audio under live read lease", pcm)
+        drop()
+        check(endpoint.leased_audio(f) == typed, "TCP loss fabricated audio panic")
+        pcm = endpoint.pcm(4)
+        panic = endpoint.leased_audio(f)
+        check(pcm["nonzero"] == 0 and panic == endpoint.receipt() and panic["muted"]
+              and panic["companion_epoch"] == f and panic["event_origin"] == f
+              and panic["active_origin"] == 0, "legacy global panic with live read lease")
+        check(lib.typed_end(f) == 1 and endpoint.leased_audio(f) is None
+              and endpoint.leased_canonical(f,1) is None and endpoint.receipt() == panic,
+              "retired lease must immediately refuse even before audio")
+        record("legacy panic then immediate read lease revocation", pcm)
         return {"instrument":"semantic_herald" if herald else "chimeravox",
                 "cases":results,"forwarded":len(endpoint.sent)}
     finally:
@@ -524,7 +646,7 @@ def main():
         check(results[0]["cases"][0]["pcm"]["sha256"] != results[1]["cases"][0]["pcm"]["sha256"],
               "instrument audio alias")
         print(json.dumps({"target_revision":REV,"target_blobs":TARGET,"bridge_blobs":PINS,
-                          "scope":"localhost TCP legacy MIDI plus direct native typed fixture; actual foreground/FIFO/PCM; no typed wire binding/USB/CY1/UI/ISR",
+                          "scope":"localhost TCP legacy MIDI plus direct native typed/read lease fixture; actual foreground/FIFO/PCM; no typed wire binding/USB/CY1/UI/ISR",
                           "results":results},sort_keys=True,indent=2))
 
 
