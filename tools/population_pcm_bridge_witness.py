@@ -21,7 +21,7 @@ TARGET = {
     "instruments/voxform/voxform.h": "f63cbd1df532a452e71e741f7ce8b20ba75a1d69",
     "instruments/tts_population/population.c": "648d23fd5ecfc6a2441a9db54129ced05bd4df55",
     "instruments/tts_population/population.h": "233dffb5bb70c203133a389ddfb23a9c358801df",
-    "instruments/tts_population/fm1_app.h": "54d6065e2a492866673af76d9f686a6de202496f",
+    "instruments/tts_population/fm1_app.h": "d221b3d71a1ab9dc4b3fcdcda58097af1c58694e",
     "platform/companion/population_endpoint.h": "3e21dfeae5ecf3c2d980f14fa8155796c0c94100",
     "platform/companion/population_receipt.h": "ea5382b7dd956d349dd010c565b23fe2a50ae451",
     "platform/companion/population_origin.h": "0a41fc6a41868226aa1b37a3fefb978dbe6b755c",
@@ -29,7 +29,7 @@ TARGET = {
     "platform/companion/cyd_endpoint.c": "3d127b44bc22a9e140452e5870cad4f586809d52",
     "platform/companion/cyd_endpoint.h": "ed235b069d15eb38f0c61b9910c5e3d23fb2add6",
 }
-REV = "1099ffc7c1404f981afc320dfdc9814a4ef407ec"
+REV = "6454484ef905c7c565df9aef9143e5501c5e283d"
 DRIVER = r'''
 #include <stdint.h>
 #include <string.h>
@@ -154,6 +154,9 @@ int typed_chunk(uint32_t token,unsigned mode,size_t offset,const char *data,size
 }
 int typed_commit(uint32_t token,unsigned mode,size_t total,unsigned note){
     return population_companion_text_commit(token,mode,total,note);
+}
+int typed_commit_current(uint32_t token,unsigned mode,size_t total){
+    return population_companion_text_commit_current(token,mode,total);
 }
 #endif
 int typed_submit(uint32_t token,uint16_t revision){
@@ -296,6 +299,8 @@ class AudioEndpoint(Endpoint):
             self.lib.typed_chunk.restype = ctypes.c_int
             self.lib.typed_commit.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.c_size_t, ctypes.c_uint]
             self.lib.typed_commit.restype = ctypes.c_int
+            self.lib.typed_commit_current.argtypes = [ctypes.c_uint32, ctypes.c_uint, ctypes.c_size_t]
+            self.lib.typed_commit_current.restype = ctypes.c_int
         if hasattr(self.lib, "typed_policy"):
             self.lib.typed_policy.argtypes = [ctypes.c_uint32, ctypes.c_uint16,
                 ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
@@ -1096,6 +1101,50 @@ def exercise(endpoint, herald):
                     check(r["event_id"] == start+1 and r["pitch"] == 74 and r["rate"] == 50
                           and r["pending"] == 0, "staged commit lost retry-time controls")
                 record("staged retry FIFO owner "+str(expected_owner), pcm)
+
+            # Existing note-less TextCommit binding: BUSY does not latch
+            # pitch; an explicit retry samples current desired controls.
+            # Real TCP CC22 changes pitch independently of queued note owners.
+            batch((0xb0,22,0),note(64),note(65),note(66),note(67))
+            check(chunk(k,1,0,b"AA1 IY2") == 1, "note-less stage refused")
+            saved = panic_snapshot()
+            full = endpoint.state()
+            check(full["wr"]-full["rd"] == 4, "note-less FIFO not full")
+            for lease, mode, length in ((j,1,7),(k,0,7),(k,1,6)):
+                check(lib.typed_commit_current(lease,mode,length) == 0
+                      and panic_snapshot() == saved, "malformed note-less commit changed state")
+            check(lib.typed_commit_current(k,1,7) == 3, "note-less commit not BUSY")
+            busy = panic_snapshot()
+            check(busy[0] == dict(full,overflow=full["overflow"]+1) and busy[1:] == saved[1:],
+                  "note-less BUSY changed more than overflow accounting")
+            pcm = endpoint.pcm(1)
+            r = endpoint.leased_audio(k)
+            check(pcm["nonzero"] > 0 and r is not None and r["owner"] == 64
+                  and r["event_origin"] == 0 and r["pending"] == 3,
+                  "note-less BUSY disturbed TCP queue")
+            record("note-less BUSY leaves first TCP note intact", pcm)
+            batch((0xb0,22,127),(0xb0,18,127))
+            before = endpoint.receipt()
+            start = endpoint.state()["event_id"]
+            check(lib.typed_commit_current(k,1,7) == 1 and endpoint.receipt() == before
+                  and endpoint.state()["event_id"] == start+1
+                  and endpoint.state()["wr"]-endpoint.state()["rd"] == 4,
+                  "note-less retry did not admit one event")
+            saved = panic_snapshot()
+            check(lib.typed_commit_current(k,1,7) == 0 and panic_snapshot() == saved,
+                  "note-less successful commit replayed")
+            for expected_owner in (65,66,67,84):
+                pcm = endpoint.pcm(1)
+                r = endpoint.leased_audio(k)
+                origin = k if expected_owner == 84 else 0
+                check(pcm["nonzero"] > 0 and r is not None and r["owner"] == expected_owner
+                      and r["event_origin"] == origin and r["active_origin"] == origin,
+                      "note-less retry changed mixed FIFO ownership")
+                if expected_owner == 84:
+                    check(r["event_id"] == start+1 and r["pitch"] == 84
+                          and r["rate"] == 200 and r["pending"] == 0,
+                          "note-less commit latched old pitch or controls")
+                record("note-less retry FIFO owner "+str(expected_owner), pcm)
 
             # A real bridge disconnect emits global panic while another
             # staged utterance is incomplete. It must clear staging, even
