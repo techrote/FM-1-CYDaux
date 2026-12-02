@@ -33,6 +33,7 @@ public:
         if (ready && (!wasReady_ || sessionId_!=session_.sessionId())) {
             ++model_.interactionEpoch; status("MATCHED; DRAFT IS LOCAL");
         }
+        if(wasReady_!=ready || sessionId_!=session_.sessionId()) ++model_.revision;
         sessionId_=session_.sessionId(); wasReady_=ready; sync();
     }
     void transportLost() {
@@ -41,6 +42,7 @@ public:
     }
     void dispatch(UiAction a) {
         tick(now_);
+        ++model_.revision;
         switch(a.type) {
         case ActionType::SetPage:
             if(a.a>=0 && a.a<=3) model_.page=static_cast<Page>(a.a);
@@ -88,7 +90,7 @@ public:
         case Job::Panic: m=session_.panic(now); break;
         case Job::None: break;
         }
-        if(m.size) { inflight_=job; ++model_.transmitted; }
+        if(m.size) { inflight_=job; ++model_.transmitted; ++model_.revision; }
         else if(job!=Job::None) status("REQUEST REFUSED; NO RETRY");
         sync(); return m;
     }
@@ -97,7 +99,7 @@ public:
         if(!matched() || inflight_==Job::None) return Reply::Invalid;
         const auto reply=session_.receive(data,size,now);
         if(reply!=Reply::Invalid) {
-            const auto job=inflight_; inflight_=Job::None; ++model_.received;
+            const auto job=inflight_; inflight_=Job::None; ++model_.received; ++model_.revision;
             if(reply==Reply::Error) status("ENDPOINT REFUSED; NO RETRY");
             else if(reply==Reply::Admitted) {
                 if(job==Job::Panic) status("PANIC ACCEPTED; READ TO VERIFY");

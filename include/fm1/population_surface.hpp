@@ -29,25 +29,28 @@ public:
     void tick(uint32_t now) {
         now_=now;
         session_.tick(now);
-        if (!matched()) {
+        if (!matched() || sessionId_!=session_.sessionId()) {
             if (wasReady_) {
                 ++model_.interactionEpoch;
                 status("SESSION RETIRED; NO REPLAY");
             }
             clearTransfer(); clearGesture(); out_={}; job_=Job::None; panic_=false;
-        } else if (!wasReady_) {
+        }
+        if (matched() && (!wasReady_ || sessionId_!=session_.sessionId())) {
             ++model_.interactionEpoch;
             status("MATCHED; READ FOR APPLIED STATE");
         }
-        wasReady_=matched();
+        if(wasReady_!=matched() || sessionId_!=session_.sessionId()) ++model_.revision;
+        sessionId_=session_.sessionId(); wasReady_=matched();
         sync();
     }
     void transportLost() { if(session_.profile()==CandidateProfile::Chimeravox) session_.retire(); tick(now_); }
     bool transferActive() const { return length_!=0; }
     void dispatch(UiAction a) {
+        ++model_.revision;
         switch(a.type) {
         case ActionType::SetPage:
-            if(a.a==int(Page::Play)||a.a==int(Page::Mix))
+            if(a.a==int(Page::Play)||a.a==int(Page::Mix)||a.a==int(Page::XY))
                 model_.page=static_cast<Page>(a.a);
             break;
         case ActionType::NextControlBank:
@@ -118,7 +121,7 @@ public:
             }
         }
         const auto frame=out_; out_={};
-        if(frame.size) ++model_.transmitted;
+        if(frame.size) { ++model_.transmitted; ++model_.revision; }
         sync();
         return frame;
     }
@@ -126,7 +129,7 @@ public:
         if(session_.profile()!=CandidateProfile::Chimeravox || job_==Job::None) return Reply::Invalid;
         const auto result=session_.receive(data,size,now);
         if(result!=Reply::Invalid) {
-            ++model_.received;
+            ++model_.received; ++model_.revision;
             const auto completed=job_; job_=Job::None;
             if(result==Reply::Error) {
                 clearTransfer(); clearGesture(); status("ENDPOINT REFUSED; NO RETRY");
@@ -163,7 +166,7 @@ private:
     std::array<char,kUiSpeechTextMax> text_{};
     uint16_t length_=0,offset_=0;
     uint8_t mode_=0,lastCount_=0;
-    uint32_t now_=0;
+    uint32_t now_=0,sessionId_=0;
     bool panic_=false,wasReady_=false,gesturePending_=false;
     uint8_t gestureSelector_=0,gestureValue_=0,sentValue_=0;
     void status(const char* s) { std::snprintf(model_.notice,sizeof model_.notice,"%s",s); }
@@ -185,6 +188,19 @@ private:
         model_.companionReady=matched();
         model_.connection=matched()?ConnectionState::Connected:ConnectionState::Offline;
         model_.candidateBusy=!idle();
+        model_.sourceLabel=matched()?(session_.source()==CompanionSource::EmulatedFirmware?"EMULATED FM-1":"PHYSICAL ENDPOINT REPORT"):"NO MATCHED ENDPOINT";
+        auto origin=[](Origin o) { return o==Origin::Current?"SESSION":o==Origin::Retired?"RETIRED":o==Origin::Standalone?"LOCAL":"ABSENT"; };
+        std::snprintf(model_.candidateAudio,sizeof model_.candidateAudio,"APPLIED: READ FOR AUDIO STATE");
+        std::snprintf(model_.candidateHistory,sizeof model_.candidateHistory,"HISTORY: READ FOR STARTED SPEECH");
+        if(matched() && session_.currentKnown()) {
+            const auto& v=session_.current();
+            std::snprintf(model_.candidateAudio,sizeof model_.candidateAudio,"AUDIO %s %s P%u RATE%u N%u",origin(v.origin),v.muted?"MUTED":v.active?"ON":"OFF",unsigned(v.controls[6]),unsigned(v.controls[2]),unsigned(v.pending));
+        }
+        if(matched() && session_.historyKnown()) {
+            const auto& h=session_.history();
+            if(h.valid) std::snprintf(model_.candidateHistory,sizeof model_.candidateHistory,"START %s ID%lu V%lu",origin(h.origin),static_cast<unsigned long>(h.eventId),static_cast<unsigned long>(h.eventVersion));
+            else std::snprintf(model_.candidateHistory,sizeof model_.candidateHistory,"NO STARTED SPEECH OBSERVED");
+        }
         static constexpr const char* labels[]={"Identity","Formant","Rate %","Breath","Effort","Roughness","Pitch"};
         for(unsigned i=0;i<4;++i) {
             const unsigned selector=unsigned(model_.controlBank)*4+i;

@@ -2,6 +2,7 @@
 #include "fm1/ui.hpp"
 #include <cassert>
 #include <initializer_list>
+#include <cstring>
 using namespace fm1;
 using namespace fm1::population;
 static MidiMessage response(const MidiMessage& q,unsigned op,std::initializer_list<uint8_t> bytes) {
@@ -20,10 +21,18 @@ int main(){
     assert(l.receive(2,r.data.data(),r.size,11)==Reply::Invalid);
     assert(l.receive(1,r.data.data(),r.size,11)==Reply::Identity);
     assert(l.model().companionReady && !l.take(510).size);
+    const auto rev=l.model().revision;
+    l.tick(510); assert(l.model().revision==rev);
     q=l.take(511); assert(op(q)==16); r=response(q,17,{0});
     assert(l.receive(1,r.data.data(),r.size,512)==Reply::NotReady);
     Ui ui(CandidateLink::action,&l);
     auto tap=[&](int x,int y){ui.touch(TouchPhase::Down,x,y,l.model());ui.touch(TouchPhase::Up,x,y,l.model());};
+    tap(130,220); assert(l.model().page==Page::XY && l.model().revision!=rev);
+    assert(std::strstr(l.model().candidateAudio,"READ") && std::strstr(l.model().sourceLabel,"EMULATED"));
+    tap(55,178); q=l.take(512); assert(op(q)==16);
+    r=response(q,17,{0,0,0,0,0,100,0,0,0,0,0,0,0,60,1,1,0,2,0,0,0,0,0,0,0,0,0,0,2});
+    assert(l.receive(1,r.data.data(),r.size,512)==Reply::Observed);
+    assert(std::strstr(l.model().candidateAudio,"SESSION ON P60 RATE100 N2"));
     tap(75,220); assert(l.model().page==Page::Mix);
     l.dispatch({ActionType::SpeechKey,'A'}); l.dispatch({ActionType::SpeechSubmit});
     tap(200,42); // header panic supersedes unsent text, even on TEXT
@@ -42,6 +51,8 @@ int main(){
     assert(l.begin(CandidateProfile::Herald,CompanionSource::EmulatedFirmware,3,44,524));
     q=l.take(524); r=response(q,2,{7,1,0,0,6,2});
     assert(l.receive(3,r.data.data(),r.size,525)==Reply::Identity);
+    const auto heraldRev=l.model().revision;
+    l.dispatch({ActionType::SetPage,3}); assert(l.model().revision!=heraldRev);
     q=l.take(1025); assert(op(q)==16);
     l.tick(2025); assert(l.needsClose() && !l.model().companionReady);
     l.transportLost(3,2026); assert(!l.active());
