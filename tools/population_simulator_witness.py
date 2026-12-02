@@ -47,34 +47,55 @@ def exercise_simulator(simulator, usb, image, name, out, witness):
                 if endpoint.now != clock:
                     command("tick " + str(endpoint.now - clock))
                     clock = endpoint.now
-            def flush():
+            def flush(expected):
                 sync()
                 tx = command("take")["tx"]
                 require(bool(tx), "expected real frame")
                 response = exchange({"type":"midi","data":list(bytes.fromhex(tx))}, "midi")["data"]
                 sync()
-                return command("rx 1 " + bytes(response).hex())
+                state = command("rx 1 " + bytes(response).hex())
+                require(state["reply"] == expected, "unexpected typed reply: " + repr(state))
+                return state
             sync()
             command("begin " + name + " 1 71")
-            require(flush()["ready"], "identity not admitted")
+            require(flush(1)["ready"], "identity not admitted")
             if name == "semantic_herald":
+                # Sustained, previously qualified event and voice settings.
+                for _ in range(3): command("tap 280 48")
+                command("tap 280 110")
+                command("tap 280 141")
+                command("tap 120 220")
+                for _ in range(7): command("tap 35 65")
+                command("tap 200 220")
+                for _ in range(3): command("tap 280 48")
+                for _ in range(24): command("tap 280 79")
+                for _ in range(75): command("tap 280 110")
+                for _ in range(12): command("tap 200 141")
                 command("tap 80 180")
-                flush()
+                flush(2)
                 command("tap 280 220")
+                command("tap 55 145")
+                require("REV65535" in flush(6)["canonical"], "missing canonical event")
             else:
                 command("tap 289 42")
                 command("down 150 125")
                 command("up 150 125")
-                flush()
+                flush(2)
                 command("tap 75 220")
                 command("tap 25 180")
-                # AA1 via the shared phonetic keyboard
-                command("tap 34 124")
-                command("tap 34 124")
-                command("tap 267 149")
+                # A single AA1 can finish before the 160 ms observation.
+                # Use the sustained phrase already qualified on the common surface.
+                rows = ("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM012")
+                for char in "AA1 IY2 UW1 OW2 AA1 IY2 UW1":
+                    if char == " ":
+                        command("tap 100 180")
+                        continue
+                    row = next(i for i, keys in enumerate(rows) if char in keys)
+                    x = (20 if row == 1 else 5) + rows[row].index(char) * 31 + 14
+                    command(f"tap {x} {99 + row * 25}")
                 command("tap 289 180")
-                flush()
-                flush()
+                flush(2)
+                flush(2)
                 command("tap 130 220")
             target.send("ADVANCE 160")
             receipt = target.read("CYDAUX_USB PCM ")
@@ -83,12 +104,20 @@ def exercise_simulator(simulator, usb, image, name, out, witness):
             require(capture["nonzero_samples"] > 256, "no actual speech PCM")
             sync()
             command("tap 155 145" if name == "semantic_herald" else "tap 55 178")
-            state = flush()
-            require("SESSION" in state["audio"], "no applied session observation")
+            state = flush(6)
+            require("AUDIO SESSION" in state["audio"] and "P84" in state["audio"],
+                    "no expected applied session observation: " + repr(state))
+            if name == "semantic_herald":
+                require("RATE200" in state["audio"], "missing applied rate")
+            command("tap 260 145" if name == "semantic_herald" else "tap 155 178")
+            history = flush(6)["history"]
+            require("START SESSION" in history, "missing started history: " + history)
+            if name == "semantic_herald":
+                require("R65535" in history, "wrong started revision")
             command("frame " + str((out / "applied.ppm").resolve()))
             require((out / "applied.ppm").stat().st_size > 230400, "missing framebuffer")
             command("tap 240 180" if name == "semantic_herald" else "tap 260 178")
-            flush()
+            flush(2)
             target.send("ADVANCE 150")
             receipt = target.read("CYDAUX_USB PCM ")
             endpoint.now = int(receipt.split()[0])
@@ -102,6 +131,8 @@ def exercise_simulator(simulator, usb, image, name, out, witness):
             (out / "trace.json").write_text(json.dumps({"commands":trace,"speech":capture,"panic":panic},indent=2)+"\n")
             print("POPULATION_SIMULATOR_PASS", name, flush=True)
         finally:
+            # Preserve the last real response even when an assertion fails.
+            (out / "command-trace.json").write_text(json.dumps(trace, indent=2) + "\n")
             if stream is not None: stream.close()
             if sock is not None: sock.close()
             if server is not None:
