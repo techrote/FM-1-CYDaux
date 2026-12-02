@@ -12,20 +12,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 35e36607e5df7422e9bd1946a14e4fa73f7b6b3f
+          ref: 2f8c39785d20c2e33597dfe98d84bb9e7012f864
           persist-credentials: false
       - name: Export exact qualified controller source only
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 35e36607e5df7422e9bd1946a14e4fa73f7b6b3f
-          test "$(git rev-parse HEAD^{tree})" = 0cddafc6d179b41f1277871840d3cf81c3c502ad
+          test "$(git rev-parse HEAD)" = 2f8c39785d20c2e33597dfe98d84bb9e7012f864
+          test "$(git rev-parse HEAD^{tree})" = 06cd455a532596c32124bd36aad6c5ad2b96153d
           mkdir -p handoff/source
           git archive --format=tar HEAD LICENSE include src bridge tools/population_virtual_usb.py tools/population_virtual_controller.cpp tools/population_virtual_usb.rs | tar -xf - -C handoff/source
           python - <<'PY'
           import hashlib, json, pathlib, subprocess
           root = pathlib.Path("handoff/source")
-          source = "35e36607e5df7422e9bd1946a14e4fa73f7b6b3f"
-          tree = "0cddafc6d179b41f1277871840d3cf81c3c502ad"
+          source = "2f8c39785d20c2e33597dfe98d84bb9e7012f864"
+          tree = "06cd455a532596c32124bd36aad6c5ad2b96153d"
           rows = []
           for p in sorted(root.rglob("*")):
               if p.is_symlink():
@@ -42,6 +42,7 @@ jobs:
           required = {"LICENSE", "tools/population_virtual_usb.py", "tools/population_virtual_controller.cpp",
                       "tools/population_virtual_usb.rs", "src/companion.cpp", "src/ui.cpp", "src/profiles.cpp",
                       "include/fm1/population_session.hpp", "include/fm1/population_surface.hpp",
+                      "include/fm1/herald_surface.hpp",
                       "bridge/server.py", "bridge/protocol.py", "bridge/midi_io.py"}
           if not required <= {r["path"] for r in rows}:
               raise RuntimeError("missing required source")
@@ -66,7 +67,7 @@ jobs:
       - name: Include independent execution instructions
         run: |
           cat > handoff/START-HERE.txt <<'EOF'
-          Exact source-only handoff for QA066. Do not treat as independent acceptance.
+          Exact source-only handoff for QA068 (Herald UI delta). Do not treat as independent acceptance.
           Verify SHA256SUMS and source-manifest.json, then verify separately downloaded
           PLATFORM #98 host and #58 target archives against their pinned outer hashes
           and internal manifests. No firmware or executable is included here.
@@ -82,6 +83,6 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: population-qa-source-35e36607e5df7422e9bd1946a14e4fa73f7b6b3f
+          name: population-qa-source-2f8c39785d20c2e33597dfe98d84bb9e7012f864
           path: handoff/
           if-no-files-found: error
