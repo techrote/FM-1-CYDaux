@@ -69,9 +69,14 @@ int main() {
     q=panel.take(1111); assert(q.size);
     panel.dispatch({ActionType::SetControl,0,34});
     panel.dispatch({ActionType::SetControl,0,127});
-    panel.dispatch({ActionType::SetControl,1,64}); // unrelated control is refused
+    panel.dispatch({ActionType::SetControl,1,64}); // new independent slot
     assert(!panel.take(1111).size);
     assert(panel.model().controls[0].origin==ValueOrigin::Unknown);
+    ack=reply(q,13,{3});
+    assert(panel.receive(ack.data.data(),ack.size,1112)==Reply::Admitted);
+    q=panel.take(1112);
+    assert(decodeCompanion(q.data.data(),q.size,decoded,true));
+    assert(unsigned(decoded.op)==5 && decoded.payload[0]==1 && decoded.payload[1]==64);
     ack=reply(q,13,{3});
     assert(panel.receive(ack.data.data(),ack.size,1112)==Reply::Admitted);
     q=panel.take(1112);

@@ -251,6 +251,9 @@ def main():
             if args.simulator:
                 from population_simulator_witness import exercise_simulator
                 exercise_simulator(args.simulator.resolve(),usb,image,name,args.out,sys.modules[__name__])
+        if args.simulator:
+            from population_gesture_witness import exercise as exercise_gestures
+            exercise_gestures(args.simulator.resolve(),usb,images["chimeravox"],args.out/"gesture-chimeravox")
     (args.out/"START-HERE.txt").write_text(
         "Actual FM-1 emulated target PCM, not physical audio or a host synthesizer.\n"
         "Open chimeravox/advance-01.wav and semantic_herald/advance-01.wav for first speech.\n"
