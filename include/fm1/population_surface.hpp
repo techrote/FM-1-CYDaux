@@ -80,11 +80,13 @@ public:
             if(a.a>=0 && a.a<4 && a.b>=0 && a.b<=127) {
                 const auto selector=unsigned(model_.controlBank)*4u+unsigned(a.a);
                 if(selector<7 && gestureAllowed(selector)) {
-                    gestureSelector_=uint8_t(selector);
-                    gestureValue_=uint8_t(a.b);
-                    // A captured drag may continue while its first request is
-                    // outstanding. Retain only the newest distinct position.
-                    gesturePending_=job_!=Job::Parameter || gestureValue_!=sentValue_;
+                    const auto bit=uint8_t(1u<<selector);
+                    gestureValues_[selector]=uint8_t(a.b);
+                    // One latest local intent per real control, even during a
+                    // read. Returning to the in-flight value cancels that slot.
+                    if(job_==Job::Parameter && selector==sentSelector_ && a.b==sentValue_)
+                        gestureMask_&=uint8_t(~bit);
+                    else gestureMask_|=bit;
                     status("GESTURE LOCAL; READ FOR APPLIED STATE");
                 }
             }
@@ -108,9 +110,19 @@ public:
         if (!out_.size && !session_.pending() && job_==Job::None) {
             if (panic_) {
                 panic_=false; queue(session_.panic(now),Job::Panic);
-            } else if(gesturePending_) {
-                gesturePending_=false; sentValue_=gestureValue_;
-                queue(session_.parameter(gestureSelector_,sentValue_,now),Job::Parameter);
+            } else if(gestureMask_) {
+                // Round-robin bounded selection prevents one moving knob from
+                // starving another. Sequence numbers are allocated only here.
+                for(unsigned i=0;i<7;++i) {
+                    const unsigned selector=(nextGesture_+i)%7;
+                    const auto bit=uint8_t(1u<<selector);
+                    if(!(gestureMask_&bit)) continue;
+                    gestureMask_&=uint8_t(~bit);
+                    sentSelector_=uint8_t(selector); sentValue_=gestureValues_[selector];
+                    nextGesture_=uint8_t((selector+1)%7);
+                    queue(session_.parameter(sentSelector_,sentValue_,now),Job::Parameter);
+                    break;
+                }
                 if(!out_.size) { clearGesture(); status("GESTURE REFUSED; NO RETRY"); }
             } else if(length_) {
                 if(offset_<length_) {
@@ -142,7 +154,7 @@ public:
                     clearTransfer(); status("QUEUED; AUDIO NOT YET OBSERVED"); break;
                 case Job::Panic: status("PANIC ACCEPTED; READ TO VERIFY"); break;
                 case Job::Parameter:
-                    status(gesturePending_?"GESTURE LOCAL; READ FOR APPLIED STATE":"ACCEPTED; READ FOR APPLIED STATE"); break;
+                    status(gestureMask_?"GESTURE LOCAL; READ FOR APPLIED STATE":"ACCEPTED; READ FOR APPLIED STATE"); break;
                 default: break;
                 }
             } else if(result==Reply::Observed) {
@@ -150,7 +162,7 @@ public:
                     const auto& h=session_.history();
                     if(h.valid) std::snprintf(model_.notice,sizeof model_.notice,"START %s ID%lu V%lu",h.origin==Origin::Current?"SESSION":h.origin==Origin::Retired?"RETIRED":"LOCAL",static_cast<unsigned long>(h.eventId),static_cast<unsigned long>(h.eventVersion));
                     else status("NO AUDIO START OBSERVED");
-                } else status("APPLIED STATE OBSERVED");
+                } else status(gestureMask_?"GESTURE LOCAL; READ FOR APPLIED STATE":"APPLIED STATE OBSERVED");
             }
             else if(result==Reply::NotReady) status("APPLIED STATE NOT READY");
         }
@@ -167,19 +179,22 @@ private:
     uint16_t length_=0,offset_=0;
     uint8_t mode_=0,lastCount_=0;
     uint32_t now_=0,sessionId_=0;
-    bool panic_=false,wasReady_=false,gesturePending_=false;
-    uint8_t gestureSelector_=0,gestureValue_=0,sentValue_=0;
+    bool panic_=false,wasReady_=false;
+    std::array<uint8_t,7> gestureValues_{};
+    uint8_t gestureMask_=0,nextGesture_=0,sentSelector_=0,sentValue_=0;
     void status(const char* s) { std::snprintf(model_.notice,sizeof model_.notice,"%s",s); }
     void clearTransfer() { length_=offset_=0; lastCount_=0; }
     bool matched() const { return session_.profile()==CandidateProfile::Chimeravox && session_.ready(); }
     bool idle() const {
         return matched() && !session_.pending() && job_==Job::None &&
-               !out_.size && !length_ && !panic_ && !gesturePending_;
+               !out_.size && !length_ && !panic_ && !gestureMask_;
     }
-    void clearGesture() { gesturePending_=false; }
+    void clearGesture() { gestureMask_=0; nextGesture_=0; }
     bool gestureAllowed(unsigned selector) const {
-        return idle() || (matched() && !panic_ && !length_ &&
-               (gesturePending_ || job_==Job::Parameter) && selector==gestureSelector_);
+        // Read-only work and serialized parameter writes are not performance
+        // barriers. Text transfers and panic remain exclusive.
+        return selector<7 && matched() && !panic_ && !length_ &&
+               (job_==Job::None || job_==Job::Parameter || job_==Job::Read || job_==Job::History);
     }
     void queue(MidiMessage m,Job job) {
         if(m.size) { out_=m; job_=job; }
