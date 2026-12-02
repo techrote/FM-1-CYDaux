@@ -29,7 +29,7 @@ public:
     void tick(uint32_t now) {
         now_=now;
         session_.tick(now);
-        if (!session_.ready()) {
+        if (!matched()) {
             if (wasReady_) {
                 ++model_.interactionEpoch;
                 status("SESSION RETIRED; NO REPLAY");
@@ -39,10 +39,10 @@ public:
             ++model_.interactionEpoch;
             status("MATCHED; READ FOR APPLIED STATE");
         }
-        wasReady_=session_.ready();
+        wasReady_=matched();
         sync();
     }
-    void transportLost() { session_.retire(); tick(now_); }
+    void transportLost() { if(session_.profile()==CandidateProfile::Chimeravox) session_.retire(); tick(now_); }
     bool transferActive() const { return length_!=0; }
     void dispatch(UiAction a) {
         switch(a.type) {
@@ -83,7 +83,7 @@ public:
             if(idle()) queue(session_.applied(0,now_),Job::Read);
             break;
         case ActionType::Panic:
-            if(session_.ready()) {
+            if(matched()) {
                 clearTransfer(); panic_=true;
                 status("PANIC REQUESTED");
             } else status("NO LIVE SESSION");
@@ -94,7 +94,7 @@ public:
     }
     MidiMessage take(uint32_t now) {
         tick(now);
-        if (!session_.ready()) return {};
+        if (!matched()) return {};
         if (!out_.size && !session_.pending() && job_==Job::None) {
             if (panic_) {
                 panic_=false; queue(session_.panic(now),Job::Panic);
@@ -112,6 +112,7 @@ public:
         return frame;
     }
     Reply receive(const uint8_t* data,std::size_t size,uint32_t now) {
+        if(session_.profile()!=CandidateProfile::Chimeravox || job_==Job::None) return Reply::Invalid;
         const auto result=session_.receive(data,size,now);
         if(result!=Reply::Invalid) {
             ++model_.received;
@@ -148,23 +149,24 @@ private:
     bool panic_=false,wasReady_=false;
     void status(const char* s) { std::snprintf(model_.notice,sizeof model_.notice,"%s",s); }
     void clearTransfer() { length_=offset_=0; lastCount_=0; }
+    bool matched() const { return session_.profile()==CandidateProfile::Chimeravox && session_.ready(); }
     bool idle() const {
-        return session_.ready() && !session_.pending() && job_==Job::None &&
+        return matched() && !session_.pending() && job_==Job::None &&
                !out_.size && !length_ && !panic_;
     }
     void queue(MidiMessage m,Job job) {
         if(m.size) { out_=m; job_=job; }
     }
     void sync() {
-        model_.companionReady=session_.ready();
-        model_.connection=session_.ready()?ConnectionState::Connected:ConnectionState::Offline;
+        model_.companionReady=matched();
+        model_.connection=matched()?ConnectionState::Connected:ConnectionState::Offline;
         model_.candidateBusy=!idle();
         static constexpr const char* labels[]={"Identity","Formant","Rate %","Breath","Effort","Roughness","Pitch"};
         for(unsigned i=0;i<4;++i) {
             const unsigned selector=unsigned(model_.controlBank)*4+i;
             auto& c=model_.controls[i];
             c=ControlView{selector<7?labels[selector]:"",-1,ValueOrigin::Unknown,selector<7&&idle()};
-            if(selector<7 && session_.currentKnown()) {
+            if(selector<7 && matched() && session_.currentKnown()) {
                 const unsigned value=session_.current().controls[selector];
                 // Knob geometry uses nearest normalized position; the text
                 // retains exact native readback, including 255.

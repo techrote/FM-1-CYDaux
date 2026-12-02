@@ -120,6 +120,7 @@ public:
         return result;
     }
     bool ready() const { return ready_; }
+    CandidateProfile profile() const { return profile_; }
     bool pending() const { return pending_; }
     bool currentKnown() const { return currentKnown_; }
     bool historyKnown() const { return historyKnown_; }
