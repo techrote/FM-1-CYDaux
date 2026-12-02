@@ -16,12 +16,15 @@
 #include "fm1/touch.hpp"
 #include "fm1/timing.hpp"
 #include "fm1/ui.hpp"
+#include "fm1/population_radio.hpp"
 #include "transport.hpp"
 
 // ESP32-2432S028R: display and resistive touch use separate SPI buses.
 namespace {
 using namespace fm1;
 using namespace fm1::device;
+using namespace fm1::population;
+using CandidatePhase=CandidateRadio::Phase;
 TFT_eSPI display;
 SPIClass touchBus(VSPI);
 XPT2046_Touchscreen touch(FM1_TOUCH_CS,FM1_TOUCH_IRQ);
@@ -29,6 +32,11 @@ Preferences preferences;
 WebServer portal(80);
 Controller controller;
 TransportService radioLink;
+CandidateRadio candidateRadio;
+// Setup choice is deliberately volatile; normal firmware boots in legacy Demo.
+uint8_t candidateChoice=0; // 0 legacy, 1/2 emulated, 3/4 physical source declaration
+uint32_t candidateSessionSeed=0;
+bool candidateTouchBlocked=false;
 LinkConfig config;
 TouchCalibration calibration;
 bool linkAvailable=false, portalActive=false, pendingPortal=false;
@@ -45,7 +53,16 @@ int lastX=0, lastY=0;
 MidiMessage deferredMessage;
 char setupSsid[24]="", setupPassword[16]="", formNonce[17]="";
 
+void closeCandidate(const char* notice);
+const UiModel& visibleModel() {
+    return candidateRadio.phase()==CandidatePhase::Active?candidateRadio.model():controller.model();
+}
 void onAction(void*,UiAction action) {
+    if (candidateRadio.phase()==CandidatePhase::Active) { candidateRadio.dispatch(action); return; }
+    if (candidateRadio.phase()!=CandidatePhase::Idle) {
+        if (action.type==ActionType::Disconnect) closeCandidate("Candidate cancelled; reconnect explicitly");
+        return;
+    }
     if (action.type==ActionType::Panic) {
         pendingSend=false;
         if (linkAvailable && controller.model().connection==ConnectionState::Connected)
@@ -79,13 +96,18 @@ private:
 } canvas;
 
 void render() {
-    const auto& model=controller.model();
+    const auto& model=visibleModel();
     if (model.revision==drawnRevision || millis()-lastDraw<33) return;
     const uint32_t started=micros();
     uint32_t raster=0, push=0;
     for (int y=0;y<kScreenHeight;y+=DisplayCanvas::rows) {
         const uint32_t stripStart=micros();
         canvas.setStrip(y); ui.render(canvas,model);
+        if (candidateRadio.phase()==CandidatePhase::Active) {
+            // Spare space only; no change to shared simulator geometry.
+            drawText(canvas,model.candidateHerald?222:190,model.candidateHerald?24:221,
+                     "BOOT: EXIT",theme::muted,1,10);
+        }
         const uint32_t rasterDone=micros();
         display.pushImage(0,y,kScreenWidth,DisplayCanvas::rows,canvas.pixels());
         const uint32_t pushDone=micros();
@@ -212,6 +234,15 @@ void portalPage() {
     char portText[8]; std::snprintf(portText,sizeof(portText),"%u",config.port);
     body+=field("Bridge TCP port","port",portText,5);
     body+=field("Bridge token","token","",64,true);
+    body+="<label>Experimental speech route (volatile; no auto-connect)<select name='candidate'>";
+    static constexpr const char* choices[]={"Legacy profiles","Chimeravox / emulated report",
+        "Semantic Herald / emulated report","Chimeravox / physical report","Semantic Herald / physical report"};
+    for (unsigned i=0;i<5;++i) {
+        body+="<option value='"; body+=i; body+="'";
+        if (i==candidateChoice) body+=" selected";
+        body+=">"; body+=choices[i]; body+="</option>";
+    }
+    body+="</select></label><small>Requires matching explicit bridge candidate. Report type is checked, not physical qualification.</small>";
     body+="<label><input type='checkbox' name='openwifi' value='1'> My Wi-Fi has no password</label>"
         "<h2>Melodee Bluetooth</h2>";
     body+=field("Optional exact BLE address (AA:BB:CC:DD:EE:FF)","ble",config.bleAddress,17);
@@ -236,11 +267,13 @@ void savePortal() {
     if (portal.arg("nonce")!=formNonce) { portal.send(403,"text/plain","Reopen the setup page and try again."); return; }
     const String ssid=portal.arg("ssid"), password=portal.arg("password"), host=portal.arg("host");
     const String portString=portal.arg("port"), token=portal.arg("token"), address=portal.arg("ble");
+    const String choice=portal.arg("candidate");
     bool digits=portString.length()>0 && portString.length()<=5;
     for (unsigned i=0;i<portString.length();++i) digits=digits && isdigit(static_cast<unsigned char>(portString[i]));
     const long port=portString.toInt();
     if (ssid.length()>32 || password.length()>64 || host.length()>63 || token.length()>64 ||
-        !digits || port<1 || port>65535 || !validBleAddress(address)) {
+        !digits || port<1 || port>65535 || !validBleAddress(address) ||
+        choice.length()!=1 || choice[0]<'0' || choice[0]>'4') {
         portal.send(400,"text/plain","Check field lengths, port (1..65535) and the optional Bluetooth address."); return;
     }
     copy(config.ssid,ssid); copy(config.host,host); copy(config.bleAddress,address);
@@ -248,6 +281,7 @@ void savePortal() {
     if (portal.hasArg("openwifi")) config.password[0]=0;
     if (token.length()) copy(config.token,token);
     config.port=static_cast<uint16_t>(port);
+    candidateChoice=static_cast<uint8_t>(choice[0]-'0');
     preferences.putString("ssid",config.ssid); preferences.putString("wifi_pass",config.password);
     preferences.putString("host",config.host); preferences.putString("token",config.token);
     preferences.putString("ble",config.bleAddress); preferences.putUShort("port",config.port);
@@ -293,6 +327,14 @@ void loadConfig() {
     controller.selectProfile(preferences.getUChar("profile",0)%profileCount());
 }
 
+void closeCandidate(const char* notice) {
+    if (candidateRadio.phase()==CandidatePhase::Idle || candidateRadio.phase()==CandidatePhase::Closing) return;
+    generation=radioLink.disconnect();
+    candidateRadio.closing(generation,millis());
+    ui.cancelTouch(); candidateTouchBlocked=true; fingerDown=false; pendingSend=false;
+    controller.setConnection(ConnectionState::Offline,false,notice);
+    drawnRevision=UINT32_MAX;
+}
 void handlePlatformAction(UiAction action) {
     if (!linkAvailable) { controller.setNotice("Radio task unavailable; restart the CYD"); return; }
     pendingSend=false;
@@ -303,6 +345,30 @@ void handlePlatformAction(UiAction action) {
         controller.setConnection(ConnectionState::Offline,false,"Opening setup network...");
     } else if (action.type==ActionType::Connect) {
         stopPortal(); pendingCalibration=false;
+        config.populationCandidate=candidateChoice!=0;
+        if (config.populationCandidate) {
+            if (controller.model().transport!=TransportKind::Wifi) {
+                controller.setConnection(ConnectionState::Offline,false,"Speech candidate needs WIFI; choose WIFI");
+                return;
+            }
+            if (!candidateRadio.canStart(millis())) {
+                controller.setConnection(ConnectionState::Offline,false,"Lease retiring; press Connect again after 1.6s");
+                return;
+            }
+            const auto profile=(candidateChoice==1||candidateChoice==3)?CandidateProfile::Chimeravox:CandidateProfile::Herald;
+            const auto source=candidateChoice<=2?CompanionSource::EmulatedFirmware:CompanionSource::PhysicalDevice;
+            candidateSessionSeed=(candidateSessionSeed+1)&kCompanionSessionMask;
+            if (!candidateSessionSeed) candidateSessionSeed=1;
+            std::snprintf(config.profile,sizeof(config.profile),"sloop"); // neutral existing bridge metadata
+            generation=radioLink.connect(TransportKind::Wifi,config);
+            if (!candidateRadio.start(profile,source,generation,candidateSessionSeed,millis())) {
+                generation=radioLink.disconnect();
+                controller.setConnection(ConnectionState::Failed,false,"Candidate admission refused; reconnect explicitly");
+                return;
+            }
+            controller.setConnection(ConnectionState::Connecting,false,"Speech candidate: waiting for MIDI bridge");
+            return;
+        }
         std::snprintf(config.profile,sizeof(config.profile),"%s",profileAt(controller.model().profileIndex).id);
         generation=radioLink.connect(controller.model().transport,config);
         controller.setConnection(ConnectionState::Connecting,false,"Starting connection...");
@@ -317,6 +383,33 @@ void pollLinks() {
     LinkEvent event;
     while (radioLink.poll(event)) {
         if (event.generation!=generation) continue;
+        if (candidateRadio.phase()!=CandidatePhase::Idle) {
+            switch (event.kind) {
+                case LinkEventKind::Connected:
+                    if (!candidateRadio.ready(generation,event.mock,millis())) {
+                        closeCandidate("Candidate bridge admission refused"); break;
+                    }
+                    ui.cancelTouch(); candidateTouchBlocked=true; fingerDown=false;
+                    drawnRevision=UINT32_MAX; break;
+                case LinkEventKind::Received:
+                    candidateRadio.receive(generation,event.midi.data.data(),event.midi.size,millis()); break;
+                case LinkEventKind::Offline:
+                case LinkEventKind::Failed:
+                    candidateRadio.lost(generation,millis());
+                    ui.cancelTouch(); candidateTouchBlocked=true; fingerDown=false;
+                    drawnRevision=UINT32_MAX;
+                    controller.setConnection(event.kind==LinkEventKind::Failed?ConnectionState::Failed:ConnectionState::Offline,
+                                             false,event.detail);
+                    if (pendingCalibration) { pendingCalibration=false; calibrateTouch(); }
+                    break;
+                case LinkEventKind::Waiting:
+                    if (candidateRadio.phase()==CandidatePhase::Active)
+                        closeCandidate("Candidate endpoint readiness lost");
+                    break;
+                case LinkEventKind::Sent: break; // Send receipt is not applied audio.
+            }
+            continue;
+        }
         switch (event.kind) {
             case LinkEventKind::Connected:
                 pendingSend=false;
@@ -355,11 +448,15 @@ void pollTouch() {
             }
         }
     }
+    if (candidateTouchBlocked) {
+        if (!pressed) candidateTouchBlocked=false;
+        return;
+    }
     if (pressed) {
-        ui.touch(fingerDown?TouchPhase::Move:TouchPhase::Down,lastX,lastY,controller.model());
+        ui.touch(fingerDown?TouchPhase::Move:TouchPhase::Down,lastX,lastY,visibleModel());
         fingerDown=true;
     } else if (fingerDown && millis()-lastContact>=40) {
-        ui.touch(TouchPhase::Up,lastX,lastY,controller.model()); fingerDown=false;
+        ui.touch(TouchPhase::Up,lastX,lastY,visibleModel()); fingerDown=false;
     }
 }
 } // namespace
@@ -367,6 +464,7 @@ void pollTouch() {
 void setup() {
     Serial.begin(115200);
     controller.setSessionSeed(esp_random());
+    candidateSessionSeed=esp_random()&kCompanionSessionMask;
     pinMode(0,INPUT_PULLUP);
     for (const int pin:{FM1_RGB_RED,FM1_RGB_GREEN,FM1_RGB_BLUE}) { pinMode(pin,OUTPUT); digitalWrite(pin,HIGH); }
     pinMode(TFT_BL,OUTPUT); digitalWrite(TFT_BL,LOW);
@@ -388,14 +486,19 @@ void loop() {
     if (linkAvailable) pollLinks();
     if (portalActive) portal.handleClient();
     if (closePortalSoon && millis()-closePortalAt>=700) {
-        stopPortal(); controller.setNotice("Saved. Choose BLE or Wi-Fi, then Connect");
+        stopPortal(); controller.setNotice(candidateChoice?"Candidate selected. Choose WIFI, then Connect":"Saved. Choose BLE or Wi-Fi, then Connect");
         if (pendingCalibration) { pendingCalibration=false; calibrateTouch(); }
     }
     pollTouch();
     UiAction action{ActionType::Disconnect};
-    if (controller.takePlatformAction(action)) handlePlatformAction(action);
-    controller.tick(millis());
-    if (linkAvailable && controller.model().connection==ConnectionState::Connected) {
+    if (candidateRadio.phase()==CandidatePhase::Idle) {
+        if (controller.takePlatformAction(action)) handlePlatformAction(action);
+        controller.tick(millis());
+    }
+    if (candidateRadio.phase()==CandidatePhase::Active &&
+        !candidateRadio.pump(millis(),[](const MidiMessage& frame){return radioLink.send(frame);}))
+        closeCandidate("Candidate retired; reconnect explicitly");
+    if (candidateRadio.phase()==CandidatePhase::Idle && linkAvailable && controller.model().connection==ConnectionState::Connected) {
         // Keep one unsent message locally when the worker queue is full.
         // Transport delivery, not queue admission, is what changes PENDING to SENT.
         for (unsigned i=0;i<4;++i) {
@@ -411,10 +514,15 @@ void loop() {
             stopPortal(); pendingCalibration=true; pendingSend=false;
             controller.setConnection(ConnectionState::Offline,false,"Releasing link for touch calibration...");
             bootHeldAt=0; bootArmed=false;
-            if (linkAvailable) generation=radioLink.disconnect();
+            if (candidateRadio.phase()!=CandidatePhase::Idle) closeCandidate("Releasing candidate for calibration");
+            else if (linkAvailable) generation=radioLink.disconnect();
             else { pendingCalibration=false; calibrateTouch(); }
         }
-    } else if (digitalRead(0)!=LOW) { bootHeldAt=0; bootArmed=true; }
+    } else if (digitalRead(0)!=LOW) {
+        if (bootArmed && bootHeldAt && candidateRadio.phase()!=CandidatePhase::Idle)
+            closeCandidate("Candidate exited; reconnect explicitly");
+        bootHeldAt=0; bootArmed=true;
+    }
     if (millis()-lastDiagnostics>=30000) {
         const uint32_t windowMs=millis()-lastDiagnostics;
         lastDiagnostics=millis();

@@ -12,6 +12,7 @@ struct LinkConfig {
     char host[64] = "", token[65] = "", bleAddress[18] = "";
     char profile[32] = "melodee";
     uint16_t port = 45821;
+    bool populationCandidate = false; // Explicit Wi-Fi candidate, not legacy profile metadata.
 };
 enum class LinkEventKind : uint8_t { Connected, Offline, Failed, Waiting, Received, Sent };
 struct LinkEvent {

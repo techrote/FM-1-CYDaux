@@ -83,7 +83,7 @@ void TransportService::run() {
     WiFiClient socket;
     NimBLEClient* ble=nullptr;
     NimBLERemoteCharacteristic* characteristic=nullptr;
-    bool bleStarted=false, ready=false, mock=false, helloSeen=false, extendedWifi=false;
+    bool bleStarted=false, ready=false, mock=false, helloSeen=false, extendedWifi=false, candidateWifi=false;
     TransportKind mode=TransportKind::Demo;
     uint32_t generation=0, lastRx=0, lastPing=0, ping=0;
     uint16_t noteChannels=0;
@@ -132,7 +132,7 @@ void TransportService::run() {
         bleGeneration_.store(0);
         // Independent release fallback covers queued/cancelled controller events.
         if (ready) releaseNotes();
-        ready=false; helloSeen=false; extendedWifi=false; noteChannels=0; companionRelease.reset();
+        ready=false; helloSeen=false; extendedWifi=false; candidateWifi=false; noteChannels=0; companionRelease.reset();
         if (ble && ble->isConnected()) ble->disconnect();
         characteristic=nullptr;
         socket.stop(); lineSize=0;
@@ -155,7 +155,9 @@ void TransportService::run() {
             if (command.kind==CommandKind::Midi) {
                 if (command.generation==generation && command.midiEpoch==midiEpoch_.load() && ready) {
                     if (transmit(command.midi)) {
-                        companionRelease.sent(command.midi);
+                        // The typed candidate bridge owns its CY1 release sequence.
+                        // Do not synthesize a legacy panic with a divergent sequence.
+                        if (!candidateWifi) companionRelease.sent(command.midi);
                         if (command.midi.size==3 && (command.midi.data[0]&0xf0)==0x90 && command.midi.data[2])
                             noteChannels|=1u<<(command.midi.data[0]&15);
                         LinkEvent sent; sent.kind=LinkEventKind::Sent; sent.generation=generation;
@@ -242,7 +244,8 @@ void TransportService::run() {
                     status(LinkEventKind::Connected,"BLE ready: values await instrument feedback");
                 } else {
                     mode=TransportKind::Wifi;
-                    extendedWifi=companionProfileFor(command.config.profile)!=nullptr;
+                    candidateWifi=command.config.populationCandidate;
+                    extendedWifi=candidateWifi||companionProfileFor(command.config.profile)!=nullptr;
                     if (!command.config.ssid[0] || !command.config.host[0] || !command.config.token[0]) {
                         fail("Use Setup to enter Wi-Fi and bridge details"); continue;
                     }
@@ -310,7 +313,9 @@ void TransportService::run() {
                     fail("Invalid or repeated bridge hello"); break;
                 }
                 helloSeen=true;
-                mock=std::strcmp(peerMode,"mock")==0; ready=json["ready"].as<bool>();
+                mock=std::strcmp(peerMode,"mock")==0;
+                if (candidateWifi && mock) { fail("Speech candidate requires actual MIDI bridge"); break; }
+                ready=json["ready"].as<bool>();
                 ++midiEpoch_; acceptMidi_.store(ready);
                 status(ready?LinkEventKind::Connected:LinkEventKind::Waiting,
                     ready?(mock?"Mock bridge: simulated FM-1":"USB bridge ready; values await feedback"):"Bridge ready; waiting for USB MIDI device");
