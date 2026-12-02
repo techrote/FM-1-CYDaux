@@ -75,6 +75,26 @@ int main(int argc,char** argv) {
     assert(s.begin(profile,43));
     request(s.discover(now),Reply::Identity);
     assert(s.source()==CompanionSource::EmulatedFirmware);
+    // A fresh socket/session must be musically usable, not merely panic-able.
+    // Use a new source/revision or new phrase rather than replay the retired request.
+    if(herald) {
+        request(s.herald(Event{1,2,2,2,2,1,0},1,60,125,48,now),Reply::Admitted);
+        assert(s.admission()==Admission::Queued);
+        request(s.canonical(2,now),Reply::Observed);
+        assert(s.canonicalKnown() && s.canonicalState().event.source==2 &&
+               s.canonicalState().event.revision==1);
+    } else {
+        request(s.parameter(6,64,now),Reply::Admitted);
+        const char phrase[]="OW1 AA1 IY1 UW1 OW1 AA1 IY1";
+        request(s.chunk(1,0,phrase,sizeof phrase-1,now),Reply::Admitted);
+        request(s.commit(1,sizeof phrase-1,now),Reply::Admitted);
+        assert(s.admission()==Admission::Queued);
+    }
+    assert(advance(450,tail)>256);
+    request(s.applied(1,now),Reply::Observed);
+    assert(s.historyKnown() && s.history().valid && s.history().hasEvent==herald &&
+           s.history().origin==Origin::Current);
+    if(herald) assert(s.history().event.source==2 && s.history().event.revision==1);
     request(s.panic(now),Reply::Admitted);
     advance(150,tail); assert(tail==0);
     std::cout<<"PASS "<<argv[1]<<std::endl;

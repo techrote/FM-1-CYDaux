@@ -13,6 +13,8 @@ import sys
 import tempfile
 import threading
 import zipfile
+import wave
+import struct
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -48,6 +50,22 @@ def extract(archive,directory):
             images[name]=directory/filename
             images[name].write_bytes(data)
     return images
+
+def verify_capture(path, response):
+    """Recompute the original receipt directly from the captured target PCM."""
+    now, samples, nonzero, tail = map(int, response.split())
+    with wave.open(str(path), "rb") as f:
+        require((f.getnchannels(), f.getsampwidth(), f.getframerate()) == (2, 2, 44100),
+                "unexpected target PCM format")
+        require(f.getnframes() * 2 == samples, "target sample count mismatch")
+        raw = f.readframes(f.getnframes())
+    require(len(raw) == samples * 2, "truncated PCM")
+    values = [v[0] for v in struct.iter_unpack("<h", raw)]
+    require(sum(v != 0 for v in values) == nonzero, "target nonzero mismatch")
+    require(sum(v != 0 for v in values[-4410:]) == tail, "target tail mismatch")
+    return {"file": path.name, "sha256": sha(path.read_bytes()), "stereo_frames": samples // 2,
+            "nonzero_samples": nonzero, "tail_nonzero_samples": tail, "time_ms": now}
+
 
 class Process:
     def __init__(self,args,log):
@@ -99,7 +117,10 @@ class Endpoint:
 
 def exercise(controller,usb,image,name,out):
     with (out/(name+"-usb.stderr")).open("w") as ulog, (out/(name+"-controller.stderr")).open("w") as clog:
-        target=Process([str(usb),str(image)],ulog)
+        captures=out/name
+        captures.mkdir()
+        capture_index=0
+        target=Process([str(usb),str(image),str(captures.resolve())],ulog)
         client=None
         server=None
         sock=None
@@ -157,7 +178,9 @@ def exercise(controller,usb,image,name,out):
                     target.send(command)
                     response=target.read("CYDAUX_USB PCM ")
                     endpoint.now=int(response.split()[0])
-                    trace.append({"advance_ms":int(value),"pcm":response})
+                    capture_index+=1
+                    capture=verify_capture(captures/f"advance-{capture_index:02}.wav",response)
+                    trace.append({"advance_ms":int(value),"pcm":response,"capture":capture})
                     client.send(response)
                 else:
                     raise RuntimeError("unexpected controller command")
@@ -205,6 +228,13 @@ def main():
         usb=project/"target/release/cydaux-population-usb"
         for name,image in images.items():
             exercise(controller,usb,image,name,args.out)
+    (args.out/"START-HERE.txt").write_text(
+        "Actual FM-1 emulated target PCM, not physical audio or a host synthesizer.\n"
+        "Open chimeravox/advance-01.wav and semantic_herald/advance-01.wav for first speech.\n"
+        "advance-02 = panic; advance-03 = expired session; advance-04 = new speech; advance-05 = final panic.\n"
+        "Each WAV is unmodified stereo target PCM at 44100 Hz. These are bounded excerpts, not complete phrases.\n"
+        "See exchanges.json (per instrument) for exact PCM counts, hashes, and request/reply frames.\n"
+        "No installation, flashing, subjective audition or independent acceptance is implied.\n")
     (args.out/"pins.json").write_text(json.dumps({"archive_sha256":ARCHIVE_SHA,"emulator":EMU_REV,
         "images":IMAGES,"controller_revision":subprocess.check_output(["git","-C",str(ROOT),"rev-parse","HEAD"],text=True).strip(),
         "scope":"actual emulated USB; no physical or independent acceptance"},indent=2)+"\n")
