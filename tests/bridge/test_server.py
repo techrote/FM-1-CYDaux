@@ -1,10 +1,13 @@
 """Exercise actual localhost TCP sockets; no MIDI device or third party deps."""
 
+import contextlib
+import io
 import socket
 import time
 import unittest
 from unittest.mock import patch
 
+from bridge.__main__ import main as bridge_main
 from bridge.midi_io import EndpointUnavailable, MockMidi
 from bridge.protocol import LineDecoder, encode_frame
 from bridge.server import BridgeServer, MAX_OUTGOING_BYTES
@@ -493,6 +496,84 @@ class CompanionEpochSocketTests(unittest.TestCase):
                                            "reason": "USB ready"})
         self.play(99)
         self.assertEqual(len(self.endpoint.sent), 2)
+
+
+class PopulationCliSocketTests(unittest.TestCase):
+    """Real CLI -> actual TCP bridge; recorder endpoints, not target PCM."""
+
+    def test_candidate_requires_paired_real_ports_and_neutral_metadata(self):
+        for args in (["--demo"], ["--list"], ["--output", "out"],
+                     ["--input", "in"], ["--output", "out", "--input", "in", "--profile", "skiff"]):
+            with self.subTest(args=args), patch("bridge.__main__.UsbMidi") as usb, \
+                    patch("bridge.__main__.BridgeServer") as server, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as exc:
+                    bridge_main(["--population-candidate", "chimeravox", *args])
+                self.assertEqual(exc.exception.code, 2)
+                usb.assert_not_called()
+                server.assert_not_called()
+
+    def test_explicit_cli_candidate_retires_pre_discovery_usb_loss_and_allows_fresh_epoch(self):
+        for name, candidate in (("chimeravox", 6), ("semantic-herald", 7)):
+            with self.subTest(candidate=name):
+                endpoint = MockMidi(echo=False)
+                clock = Clock()
+                def factory(ep, token, **kwargs):
+                    self.assertEqual(kwargs["population_candidate"], candidate)
+                    self.assertEqual(kwargs["profile"], "sloop")
+                    self.assertEqual(kwargs["mode"], "midi")
+                    self.assertEqual(kwargs["bind"], "127.0.0.1")
+                    kwargs.update(port=0, clock=clock)
+                    return BridgeServer(ep, token, **kwargs)
+                def serve(server):
+                    def hello(peer, ready=True):
+                        peer.send({"type": "hello", "protocol": 1, "token": "test-token"})
+                        frame = peer.next()
+                        self.assertEqual(frame["mode"], "midi")
+                        self.assertIs(frame["ready"], ready)
+                    peer = Peer(server)
+                    try:
+                        hello(peer)
+                        endpoint.connected = False
+                        endpoint.detail = "USB removed before discovery"
+                        self.assertIsNone(peer.next())
+                        self.assertTrue(peer.closed)
+                        self.assertIsNone(server.client)
+                        self.assertEqual(list(endpoint.sent), [])
+                    finally:
+                        peer.close()
+                    peer = Peer(server)
+                    try:
+                        # Initial unavailable endpoint may become ready; a loss
+                        # after readiness still requires a completely fresh TCP epoch.
+                        hello(peer, False)
+                        endpoint.connected = True
+                        endpoint.detail = "USB ready"
+                        self.assertIs(peer.next()["ready"], True)
+                        other = 7 if candidate == 6 else 6
+                        peer.send({"type": "midi", "data": list(cy(1, 101, 0, (other,)))})
+                        self.assertEqual(peer.next()["type"], "error")
+                        discover = cy(1, 102, 0, (candidate,))
+                        peer.send({"type": "midi", "data": list(discover)})
+                        peer.send({"type": "ping", "id": 1})
+                        self.assertEqual(peer.next(), {"type": "pong", "id": 1})
+                        self.assertEqual(list(endpoint.sent), [discover])
+                        # Only endpoint ingress creates a readback; no bridge echo.
+                        identity = cy(2, 102, 0, (candidate, 1, 0, 2, 3, 2))
+                        endpoint.inject(identity)
+                        self.assertEqual(peer.next(), {"type": "midi", "data": list(identity)})
+                        peer.send({"type": "midi", "data": list(cy(16, 101, 1, (0,)))})
+                        self.assertEqual(peer.next()["type"], "error")
+                        self.assertEqual(list(endpoint.sent), [discover])
+                    finally:
+                        peer.close()
+                with patch("bridge.__main__.UsbMidi", return_value=endpoint) as usb, \
+                        patch("bridge.__main__.BridgeServer", side_effect=factory), \
+                        patch.object(BridgeServer, "serve", serve), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(bridge_main(["--population-candidate", name,
+                                                  "--output", "out", "--input", "in",
+                                                  "--token", "test-token"]), 0)
+                    usb.assert_called_once_with("out", "in")
+                self.assertFalse(endpoint.connected)
 
 
 if __name__ == "__main__":

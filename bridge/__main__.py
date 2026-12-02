@@ -23,8 +23,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--token", default=os.environ.get("FM1_CYD_TOKEN"), help="connection token; defaults to a freshly generated token")
     parser.add_argument("--profile", choices=sorted(PROFILES), default="sloop", help="mock behavior / initial profile metadata")
+    parser.add_argument("--population-candidate", choices=("chimeravox", "semantic-herald"),
+                        help="explicit experimental CY1 speech route; requires both exact USB MIDI ports")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
+    candidate = {None: 0, "chimeravox": 6, "semantic-herald": 7}[args.population_candidate]
+    if candidate and (args.demo or args.list or not args.output or not args.input or args.profile != "sloop"):
+        parser.error("--population-candidate requires --output and --input, no --demo/--list, and default sloop metadata")
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s: %(message)s")
     endpoint = None
     server = None
@@ -47,9 +52,12 @@ def main(argv: list[str] | None = None) -> int:
         token = args.token or secrets.token_urlsafe(24)
         endpoint = DemoMidi(args.profile) if args.demo else UsbMidi(args.output, args.input)
         server = BridgeServer(endpoint, token, bind=args.bind, port=args.port,
-                              mode="mock" if args.demo else "midi", profile=args.profile)
+                              mode="mock" if args.demo else "midi", profile=args.profile,
+                              population_candidate=candidate)
         mode = "MOCK FM-1 (simulated responses, no instrument attached)" if args.demo else "USB MIDI"
         print(f"FM-1 CYD bridge: {mode}", flush=True)
+        if candidate:
+            print(f"Experimental CY1 candidate: {args.population_candidate}; endpoint identity must be verified by controller.", flush=True)
         print(f"Listening on {server.address[0]}:{server.address[1]}", flush=True)
         print(f"Connection token: {token}", flush=True)
         print("Press Ctrl+C to stop. No queued musical commands are replayed.", flush=True)

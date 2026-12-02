@@ -82,7 +82,9 @@ class Session:
     def companion_epoch(self) -> bool:
         # Profile metadata may be changed after discovery; it must not
         # relinquish the release responsibility of a negotiated session.
-        return bool(self.companion_session or self.profile in COMPANION_PROFILES)
+        # An explicitly selected population route is enhanced even before
+        # Discover; a USB loss during that window must retire the TCP epoch.
+        return bool(self.population_candidate or self.companion_session or self.profile in COMPANION_PROFILES)
 
     def _observe_companion(self, message: tuple[int, ...]) -> None:
         """Track only the bounded CY1 envelope for loss-of-link emergency panic.
