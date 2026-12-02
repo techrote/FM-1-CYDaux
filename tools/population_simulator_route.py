@@ -1,0 +1,221 @@
+"""Reusable native simulator supervisor for the pinned virtual FM-1 route.
+
+The simulator owns the CY1 session and touch model. This adapter owns the
+authenticated socket, actual USB process, and virtual sample-clock advancement.
+No physical endpoint, replay or host synthesis. Commands are synchronous.
+"""
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import secrets
+import socket
+
+import population_virtual_usb as witness
+
+
+class SimulatorRoute:
+    def __init__(self, simulator, usb, image, name, out):
+        self.name = name
+        self.out = out.resolve()
+        self.stack = ExitStack()
+        self.target = self.client = self.server = self.sock = self.stream = None
+        self.clock = self.generation = self.capture_index = 0
+        self.session = 0
+        self.trace = []
+        self.out.mkdir(parents=True, exist_ok=False)
+        try:
+            ulog = self.stack.enter_context((self.out / "usb.stderr").open("w"))
+            slog = self.stack.enter_context((self.out / "simulator.stderr").open("w"))
+            self.target = witness.Process([str(usb), str(image), str(self.out)], ulog)
+            self.endpoint = witness.Endpoint(self.target, int(self.target.read("CYDAUX_USB READY ")))
+            self.token = secrets.token_hex(16)
+            self.server = witness.BridgeServer(
+                self.endpoint, self.token, port=0, mode="midi",
+                population_candidate=7 if name == "semantic_herald" else 6,
+                clock=lambda: self.endpoint.now / 1000)
+            self.client = witness.Process([str(simulator), "--population-stdio"], slog)
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def command(self, line):
+        witness.require(len(self.trace) < 10000, "command budget exhausted; start a new evaluation")
+        self.client.send(line)
+        state = json.loads(self.client.read())
+        self.trace.append({"command": line, "state": state})
+        witness.require(state["ok"], repr(state))
+        return state
+
+    def sync(self):
+        witness.require(self.endpoint.now >= self.clock, "clock moved backwards")
+        while self.endpoint.now != self.clock:
+            step = min(self.endpoint.now - self.clock, 60000)
+            self.command("tick " + str(step))
+            self.clock += step
+
+    def exchange(self, message, kind):
+        self.sock.sendall(witness.encode_frame(message))
+        for _ in range(4):
+            self.server.step(.01)
+        response = json.loads(self.stream.readline())
+        witness.require(response["type"] == kind, repr(response))
+        return response
+
+    def connect(self, session):
+        witness.require(self.sock is None and self.session < session < (1 << 28),
+                        "fresh session required")
+        self.generation += 1
+        self.session = session
+        try:
+            self.sock = socket.create_connection(self.server.address, timeout=3)
+            self.sock.settimeout(3)
+            self.stream = self.sock.makefile("rb")
+            self.server.step(.01)
+            witness.require(self.exchange({"type":"hello","protocol":1,"token":self.token},
+                                          "hello")["ready"], "bridge refused")
+            self.sync()
+            self.command(f"begin {self.name} {self.generation} {session}")
+            state = self.flush(1)
+            witness.require(state["ready"], "identity not admitted")
+            return state
+        except BaseException:
+            self.retire()
+            raise
+
+    def retire(self):
+        # Drop the socket even if the simulator has already failed. Never retry
+        # an ambiguous frame, never carry queued mutation across a generation.
+        try:
+            if self.client is not None and self.generation and self.client.p.poll() is None:
+                self.command(f"lost {self.generation}")
+        finally:
+            if self.stream is not None:
+                self.stream.close()
+                self.stream = None
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
+            if self.server is not None:
+                for _ in range(4):
+                    self.server.step(.01)
+                witness.require(self.server.client is None, "old socket not retired")
+
+    def flush(self, expected=None, allow_empty=False):
+        witness.require(self.sock is not None, "not connected")
+        try:
+            self.sync()
+            state = self.command("take")
+            witness.require(not state["close"], "candidate requested transport retirement")
+            tx = state["tx"]
+            if not tx and allow_empty:
+                return None
+            witness.require(bool(tx), "expected real frame")
+            response = self.exchange({"type":"midi","data":list(bytes.fromhex(tx))}, "midi")["data"]
+            self.sync()
+            state = self.command(f"rx {self.generation} " + bytes(response).hex())
+            witness.require(not state["close"] and state["reply"] != 0, "invalid or retired reply")
+            if expected is not None:
+                witness.require(state["reply"] == expected, "unexpected typed reply: " + repr(state))
+            return state
+        except BaseException:
+            self.retire()
+            raise
+
+    def drain(self):
+        for _ in range(16):
+            state = self.flush(allow_empty=True)
+            if state is None:
+                return self.command("state")
+        self.retire()
+        raise RuntimeError("bounded transaction drain exceeded")
+
+    def advance(self, ms):
+        witness.require(1 <= ms <= 2000 and self.capture_index < 512, "advance requires 1..2000 ms; maximum 512 captures")
+        try:
+            self.target.send(f"ADVANCE {ms}")
+            receipt = self.target.read("CYDAUX_USB PCM ")
+            self.endpoint.now = int(receipt.split()[0])
+            self.capture_index += 1
+            capture = witness.verify_capture(self.out / f"advance-{self.capture_index:02}.wav", receipt)
+            self.sync()
+            return capture
+        except BaseException:
+            self.retire()
+            raise
+
+    def close(self):
+        try:
+            if self.sock is not None:
+                self.retire()
+        finally:
+            try:
+                if self.server is not None:
+                    if self.target.p.poll() is not None:
+                        self.endpoint.connected = False
+                    self.server.close()
+            finally:
+                try:
+                    for child in (self.client, self.target):
+                        if child is not None:
+                            child.close()
+                finally:
+                    (self.out / "command-trace.json").write_text(json.dumps(self.trace, indent=2) + "\n")
+                    self.stack.close()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--simulator", type=Path, required=True)
+    p.add_argument("--usb", type=Path, required=True, help="verified PLATFORM #98 prebuilt host")
+    p.add_argument("--artifact", type=Path, required=True, help="original pinned #58 ZIP")
+    p.add_argument("--profile", choices=tuple(witness.IMAGES), required=True)
+    p.add_argument("--out", type=Path, required=True, help="new evidence directory")
+    args = p.parse_args()
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        images = witness.extract(args.artifact, Path(tmp))
+        with SimulatorRoute(args.simulator.resolve(), args.usb.resolve(),
+                            images[args.profile], args.profile, args.out) as route:
+            session = 71
+            route.connect(session)
+            print("Touch: tap/down/move/up X Y; advance MS; frame; state; drop; reconnect; quit")
+            print("Virtual time advances only on actual MIDI or advance; WAVs are target excerpts.")
+            while True:
+                try:
+                    line = input("CYDaux> ").strip()
+                except EOFError:
+                    break
+                if line == "quit":
+                    break
+                if line == "drop":
+                    route.retire()
+                    continue
+                if line == "reconnect":
+                    session += 1
+                    print(route.connect(session))
+                    continue
+                if line == "frame":
+                    print(route.command("frame " + str(route.out / "screen.ppm")))
+                    continue
+                if line.startswith("advance "):
+                    print(route.advance(int(line.split()[1])))
+                    if route.sock is not None:
+                        print(route.drain())
+                    continue
+                if line.split()[:1] in (["tap"], ["down"], ["move"], ["up"], ["cancel"], ["state"]):
+                    print(route.command(line))
+                    if route.sock is not None:
+                        print(route.drain())
+                    continue
+                print("Unknown command; use documented commands only.")
+
+
+if __name__ == "__main__":
+    main()
