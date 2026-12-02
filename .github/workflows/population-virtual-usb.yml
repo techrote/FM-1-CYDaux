@@ -1,0 +1,52 @@
+name: Population common-controller virtual USB witness
+on:
+  pull_request:
+    paths:
+      - 'tools/population_virtual*'
+      - 'include/fm1/population_*.hpp'
+      - 'include/fm1/companion.hpp'
+      - 'src/companion.cpp'
+      - 'bridge/server.py'
+      - '.github/workflows/population-virtual-usb.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired-virtual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Obtain immutable corrected PLATFORM emulator-only artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/techrote/FM-1-VIBEWARE/actions/artifacts/15556180172/zip > "$RUNNER_TEMP/population-target.zip"
+          printf '%s  %s\n' 0d14a439567d3a843f932f763acb190a63a086d3d2dfa9e38b50eca7229986f2 "$RUNNER_TEMP/population-target.zip" | sha256sum -c -
+      - name: Obtain exact public emulator and locked dependencies
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/emu"
+          git -C "$RUNNER_TEMP/emu" remote add origin https://github.com/joakimeriksson/fm1-emu.git
+          git -C "$RUNNER_TEMP/emu" fetch --depth=1 origin 736aded65c8e2e9d652cf595fca248734483a877
+          git -C "$RUNNER_TEMP/emu" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/emu" rev-parse HEAD)" = 736aded65c8e2e9d652cf595fca248734483a877
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup run 1.95.0 cargo fetch --locked --manifest-path "$RUNNER_TEMP/emu/Cargo.toml"
+      - name: Execute actual C++ controller through authenticated bridge and virtual USB
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python tools/population_virtual_usb.py --artifact "$RUNNER_TEMP/population-target.zip" --emu "$RUNNER_TEMP/emu" --out evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: population-common-controller-virtual-usb
+          path: evidence/
+          if-no-files-found: warn
