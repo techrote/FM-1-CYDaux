@@ -83,8 +83,17 @@ int main(int argc,char** argv) {
     } else {
         // Real common touchscreen hit testing, not direct parameter/text calls.
         tap(289,42); // second control bank
-        tap(150,125); // pitch maximum, selector 6
-        flushSurface(Reply::Admitted);
+        // A real captured drag spans two request/receipt cycles. Start at
+        // minimum, take the first frame, then move and release before its reply.
+        ui.touch(TouchPhase::Down,15,125,link.model());
+        auto first=link.take(now,false);
+        assert(first.size);
+        ui.touch(TouchPhase::Move,80,125,link.model());
+        ui.touch(TouchPhase::Up,150,125,link.model());
+        assert(!link.take(now,false).size);
+        request(first,Reply::Admitted);
+        flushSurface(Reply::Admitted); // latest released pitch reaches target
+        assert(!link.take(now,false).size);
         assert(s.admission()==Admission::Accepted);
         tap(75,220); // TEXT page
         tap(25,180); // phonetic mode

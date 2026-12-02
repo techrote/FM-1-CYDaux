@@ -63,10 +63,46 @@ int main() {
     identity(s,CandidateProfile::Chimeravox,2,1111);
     panel.tick(1111);
     assert(panel.model().companionReady && !panel.take(1111).size);
+    // A drag during the outstanding parameter transaction retains its final
+    // position, not every intermediate sample. Applied state is not invented.
+    panel.dispatch({ActionType::SetControl,0,12});
+    q=panel.take(1111); assert(q.size);
+    panel.dispatch({ActionType::SetControl,0,34});
+    panel.dispatch({ActionType::SetControl,0,127});
+    panel.dispatch({ActionType::SetControl,1,64}); // unrelated control is refused
+    assert(!panel.take(1111).size);
+    assert(panel.model().controls[0].origin==ValueOrigin::Unknown);
+    ack=reply(q,13,{3});
+    assert(panel.receive(ack.data.data(),ack.size,1112)==Reply::Admitted);
+    q=panel.take(1112);
+    assert(decodeCompanion(q.data.data(),q.size,decoded,true));
+    assert(unsigned(decoded.op)==5 && decoded.payload[0]==0 && decoded.payload[1]==127);
+    panel.dispatch({ActionType::SetControl,0,30});
+    panel.dispatch({ActionType::Panic});
+    ack=reply(q,13,{3});
+    assert(panel.receive(ack.data.data(),ack.size,1113)==Reply::Admitted);
+    q=panel.take(1113);
+    assert(decodeCompanion(q.data.data(),q.size,decoded,true) && decoded.op==CompanionOp::Panic);
+    ack=reply(q,13,{3});
+    assert(panel.receive(ack.data.data(),ack.size,1114)==Reply::Admitted);
+    assert(!panel.take(1114).size);
+    panel.dispatch({ActionType::SetControl,0,99});
+    panel.dispatch({ActionType::Panic}); // unsent gesture must not precede panic
+    q=panel.take(1114);
+    assert(decodeCompanion(q.data.data(),q.size,decoded,true) && decoded.op==CompanionOp::Panic);
+    ack=reply(q,13,{3}); assert(panel.receive(ack.data.data(),ack.size,1115)==Reply::Admitted);
+    assert(!panel.take(1115).size);
+    panel.dispatch({ActionType::SetControl,0,1});
+    q=panel.take(1115); assert(q.size);
+    panel.dispatch({ActionType::SetControl,0,127});
+    panel.tick(2115);
+    assert(!panel.take(2115).size && !panel.model().companionReady);
+    identity(s,CandidateProfile::Chimeravox,4,2116);
+    panel.tick(2116); assert(!panel.take(2116).size);
     // A wrong profile may not be controlled by the Chimeravox surface.
-    identity(s,CandidateProfile::Herald,3,1112);
-    panel.tick(1112);
+    identity(s,CandidateProfile::Herald,5,2117);
+    panel.tick(2117);
     panel.dispatch({ActionType::Panic});
     panel.dispatch({ActionType::SpeechSubmit});
-    assert(!panel.model().companionReady && !panel.take(1112).size && s.ready());
+    assert(!panel.model().companionReady && !panel.take(2117).size && s.ready());
 }

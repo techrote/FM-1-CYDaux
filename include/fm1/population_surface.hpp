@@ -34,7 +34,7 @@ public:
                 ++model_.interactionEpoch;
                 status("SESSION RETIRED; NO REPLAY");
             }
-            clearTransfer(); out_={}; job_=Job::None; panic_=false;
+            clearTransfer(); clearGesture(); out_={}; job_=Job::None; panic_=false;
         } else if (!wasReady_) {
             ++model_.interactionEpoch;
             status("MATCHED; READ FOR APPLIED STATE");
@@ -74,9 +74,16 @@ public:
             status("TEXT STAGED; WAIT FOR ADMISSION");
             break;
         case ActionType::SetControl:
-            if(idle() && a.a>=0 && a.a<4 && a.b>=0 && a.b<=127) {
+            if(a.a>=0 && a.a<4 && a.b>=0 && a.b<=127) {
                 const auto selector=unsigned(model_.controlBank)*4u+unsigned(a.a);
-                if(selector<7) queue(session_.parameter(uint8_t(selector),uint8_t(a.b),now_),Job::Parameter);
+                if(selector<7 && gestureAllowed(selector)) {
+                    gestureSelector_=uint8_t(selector);
+                    gestureValue_=uint8_t(a.b);
+                    // A captured drag may continue while its first request is
+                    // outstanding. Retain only the newest distinct position.
+                    gesturePending_=job_!=Job::Parameter || gestureValue_!=sentValue_;
+                    status("GESTURE LOCAL; READ FOR APPLIED STATE");
+                }
             }
             break;
         case ActionType::Refresh:
@@ -84,7 +91,7 @@ public:
             break;
         case ActionType::Panic:
             if(matched()) {
-                clearTransfer(); panic_=true;
+                clearTransfer(); clearGesture(); panic_=true;
                 status("PANIC REQUESTED");
             } else status("NO LIVE SESSION");
             break;
@@ -98,6 +105,10 @@ public:
         if (!out_.size && !session_.pending() && job_==Job::None) {
             if (panic_) {
                 panic_=false; queue(session_.panic(now),Job::Panic);
+            } else if(gesturePending_) {
+                gesturePending_=false; sentValue_=gestureValue_;
+                queue(session_.parameter(gestureSelector_,sentValue_,now),Job::Parameter);
+                if(!out_.size) { clearGesture(); status("GESTURE REFUSED; NO RETRY"); }
             } else if(length_) {
                 if(offset_<length_) {
                     lastCount_=uint8_t(std::min<std::size_t>(kCompanionTextChunk,length_-offset_));
@@ -118,7 +129,7 @@ public:
             ++model_.received;
             const auto completed=job_; job_=Job::None;
             if(result==Reply::Error) {
-                clearTransfer(); status("ENDPOINT REFUSED; NO RETRY");
+                clearTransfer(); clearGesture(); status("ENDPOINT REFUSED; NO RETRY");
             } else if(result==Reply::Admitted) {
                 switch(completed) {
                 case Job::Chunk:
@@ -127,7 +138,8 @@ public:
                 case Job::Commit:
                     clearTransfer(); status("QUEUED; AUDIO NOT YET OBSERVED"); break;
                 case Job::Panic: status("PANIC ACCEPTED; READ TO VERIFY"); break;
-                case Job::Parameter: status("ACCEPTED; READ FOR APPLIED STATE"); break;
+                case Job::Parameter:
+                    status(gesturePending_?"GESTURE LOCAL; READ FOR APPLIED STATE":"ACCEPTED; READ FOR APPLIED STATE"); break;
                 default: break;
                 }
             } else if(result==Reply::Observed) {
@@ -152,13 +164,19 @@ private:
     uint16_t length_=0,offset_=0;
     uint8_t mode_=0,lastCount_=0;
     uint32_t now_=0;
-    bool panic_=false,wasReady_=false;
+    bool panic_=false,wasReady_=false,gesturePending_=false;
+    uint8_t gestureSelector_=0,gestureValue_=0,sentValue_=0;
     void status(const char* s) { std::snprintf(model_.notice,sizeof model_.notice,"%s",s); }
     void clearTransfer() { length_=offset_=0; lastCount_=0; }
     bool matched() const { return session_.profile()==CandidateProfile::Chimeravox && session_.ready(); }
     bool idle() const {
         return matched() && !session_.pending() && job_==Job::None &&
-               !out_.size && !length_ && !panic_;
+               !out_.size && !length_ && !panic_ && !gesturePending_;
+    }
+    void clearGesture() { gesturePending_=false; }
+    bool gestureAllowed(unsigned selector) const {
+        return idle() || (matched() && !panic_ && !length_ &&
+               (gesturePending_ || job_==Job::Parameter) && selector==gestureSelector_);
     }
     void queue(MidiMessage m,Job job) {
         if(m.size) { out_=m; job_=job; }
@@ -171,7 +189,7 @@ private:
         for(unsigned i=0;i<4;++i) {
             const unsigned selector=unsigned(model_.controlBank)*4+i;
             auto& c=model_.controls[i];
-            c=ControlView{selector<7?labels[selector]:"",-1,ValueOrigin::Unknown,selector<7&&idle()};
+            c=ControlView{selector<7?labels[selector]:"",-1,ValueOrigin::Unknown,selector<7&&gestureAllowed(selector)};
             if(selector<7 && matched() && session_.currentKnown()) {
                 const unsigned value=session_.current().controls[selector];
                 // Knob geometry uses nearest normalized position; the text
