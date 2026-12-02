@@ -50,7 +50,7 @@ class Ui {
   void cancelTouch();
  private:
   enum class Gesture : uint8_t { None, Button, Control, Level, XY, Note,
-                                 Step, StepVelocity, StepGate };
+                                 Step, StepVelocity, StepGate, HeraldVoice };
   ActionCallback callback_ = nullptr;
   void* context_ = nullptr;
   Gesture gesture_ = Gesture::None;

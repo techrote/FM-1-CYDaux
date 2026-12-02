@@ -18,10 +18,13 @@ def exercise_simulator(simulator, usb, image, name, out, witness):
             command("tap 120 220")
             for _ in range(7): command("tap 35 65")
             command("tap 200 220")
-            for _ in range(3): command("tap 280 48")
-            for _ in range(24): command("tap 280 79")
-            for _ in range(75): command("tap 280 110")
-            for _ in range(12): command("tap 200 141")
+            # Direct voice gestures reach the same native values, with no
+            # wire mutation before explicit SEND. +/- retains exact editing.
+            command("down 8 48"); command("move 165 48"); command("up 165 48")
+            command("tap 165 79")
+            command("down 8 110"); command("up 165 110")
+            command("tap 8 141")
+            require(not command("take")["tx"], "voice draft emitted unsolicited MIDI")
             command("tap 80 180")
             flush(2)
             command("tap 280 220")
