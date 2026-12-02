@@ -733,7 +733,7 @@ namespace {
 constexpr Rect heraldTab(int i) { return {i*80,206,80,34}; }
 constexpr Rect heraldMinus(int row) { return {174,36+row*31,58,27}; }
 constexpr Rect heraldPlus(int row) { return {248,36+row*31,64,27}; }
-constexpr Rect heraldDigit(int row,int digit) { return {8+digit*62,53+row*64,56,25}; }
+constexpr Rect heraldDigit(int row,int digit) { return {8+digit*62,51+row*64,56,22}; }
 constexpr Rect heraldSend{8,170,148,24}, heraldPanic{164,170,148,24};
 constexpr Rect heraldRead(int i) { return {8+i*104,131,96,29}; }
 constexpr int heraldPowers[5]={10000,1000,100,10,1};
@@ -763,7 +763,7 @@ void drawHerald(Canvas& canvas,const UiModel& model) {
       for(int d=0;d<5;++d) {
         char label[10]; std::snprintf(label,sizeof label,"+%d",heraldPowers[d]);
         button(canvas,heraldDigit(row,d),label);
-        auto rect=heraldDigit(row,d); rect.y+=27;
+        auto rect=heraldDigit(row,d); rect.y+=25;
         std::snprintf(label,sizeof label,"-%d",heraldPowers[d]); button(canvas,rect,label);
       }
     }
@@ -892,7 +892,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
       for(int row=0;row<2;++row)for(int d=0;d<5;++d){
         auto rect=heraldDigit(row,d);
         if(captureButton(rect,{ActionType::SetControl,int16_t(4+row),int16_t(heraldPowers[d])}))return;
-        rect.y+=27;
+        rect.y+=25;
         if(captureButton(rect,{ActionType::SetControl,int16_t(4+row),int16_t(-heraldPowers[d])}))return;
       }
     }else if(page==3){

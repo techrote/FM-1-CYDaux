@@ -170,7 +170,20 @@ int main(int argc,char** argv) {
     assert(s.historyKnown() && s.history().valid && s.history().hasEvent==herald &&
            s.history().origin==Origin::Current);
     if(herald) assert(s.history().event.source==2 && s.history().event.revision==1);
-    if(herald) { htap(240,180); hflush(Reply::Admitted); }
+    if(herald) {
+        // A valid full-width reference is a typed operation, not an audio
+        // readback. ACK preserves canonical active until CANCEL.
+        htap(40,220); htap(280,79); // ACK
+        htap(120,220); htap(280,65); htap(280,129); // revision 2, reference 1
+        assert(hs.model().heraldFields[4]==2 && hs.model().heraldFields[5]==1);
+        htap(80,180); hflush(Reply::Admitted);
+        assert(s.admission()==Admission::Queued && !s.historyKnown());
+        htap(280,220); htap(55,145); hflush(Reply::Observed);
+        const auto& c=s.canonicalState();
+        assert(c.active && c.event.kind==3 && c.event.revision==2 && c.event.reference==1);
+        assert(std::string(hs.model().heraldCanonical).find("REV2 REF1 ACTIVE")!=std::string::npos);
+        htap(240,180); hflush(Reply::Admitted);
+    }
     else request(s.panic(now),Reply::Admitted);
     advance(150,tail); assert(tail==0);
     std::cout<<"PASS "<<argv[1]<<std::endl;
