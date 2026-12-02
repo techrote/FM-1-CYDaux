@@ -80,7 +80,7 @@ public:
             }
             break;
         case ActionType::Refresh:
-            if(idle()) queue(session_.applied(0,now_),Job::Read);
+            if(idle() && a.a>=0 && a.a<=1) queue(session_.applied(uint8_t(a.a),now_),a.a?Job::History:Job::Read);
             break;
         case ActionType::Panic:
             if(matched()) {
@@ -130,14 +130,20 @@ public:
                 case Job::Parameter: status("ACCEPTED; READ FOR APPLIED STATE"); break;
                 default: break;
                 }
-            } else if(result==Reply::Observed) status("APPLIED STATE OBSERVED");
+            } else if(result==Reply::Observed) {
+                if(completed==Job::History) {
+                    const auto& h=session_.history();
+                    if(h.valid) std::snprintf(model_.notice,sizeof model_.notice,"START %s ID%lu V%lu",h.origin==Origin::Current?"SESSION":h.origin==Origin::Retired?"RETIRED":"LOCAL",static_cast<unsigned long>(h.eventId),static_cast<unsigned long>(h.eventVersion));
+                    else status("NO AUDIO START OBSERVED");
+                } else status("APPLIED STATE OBSERVED");
+            }
             else if(result==Reply::NotReady) status("APPLIED STATE NOT READY");
         }
         tick(now);
         return result;
     }
 private:
-    enum class Job { None, Parameter, Read, Chunk, Commit, Panic };
+    enum class Job { None, Parameter, Read, History, Chunk, Commit, Panic };
     CandidateSession& session_;
     UiModel model_{};
     MidiMessage out_{};

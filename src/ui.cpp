@@ -315,11 +315,11 @@ void drawHeader(Canvas& canvas,const UiModel& model) {
   drawText(canvas,picker?122:137,39,picker?"LIST":">",theme::accent);
   drawPanel(canvas,kTrack,theme::panel);
   char text[32];
-  if(model.candidateSpeech)std::snprintf(text,sizeof(text),"SPEECH");
+  if(model.candidateSpeech)std::snprintf(text,sizeof(text),"PANIC");
   else if(model.companionEnabled)std::snprintf(text,sizeof(text),"PRESET %02u >",static_cast<unsigned>(model.presetIndex+1));
   else std::snprintf(text,sizeof(text),"T%u  CH%02u >",static_cast<unsigned>(model.trackIndex+1),
                 static_cast<unsigned>(model.midiChannel));
-  centerText(canvas,kTrack,text,theme::text);
+  centerText(canvas,kTrack,text,model.candidateSpeech?theme::danger:theme::text);
   drawPanel(canvas,kBank,theme::panelActive,theme::accent);
   std::snprintf(text,sizeof(text),"%u/2",static_cast<unsigned>(model.controlBank+1));
   centerText(canvas,kBank,text,theme::accent);
@@ -356,7 +356,8 @@ void drawControls(Canvas& canvas,const UiModel& model) {
   if(model.candidateSpeech)button(canvas,kPlay,"READ",!model.candidateBusy);
   else button(canvas,kPlay,running?"STOP":(model.companionEnabled?"LOOP":"PLAY"),model.transportSupported,running,
           model.companionEnabled||model.playingKnown?theme::accent:theme::amber);
-  button(canvas,kNote,model.noteHeld?"HELD":"NOTE",model.notesSupported,model.noteHeld);
+  if(model.candidateSpeech)button(canvas,kNote,"HISTORY",!model.candidateBusy);
+  else button(canvas,kNote,model.noteHeld?"HELD":"NOTE",model.notesSupported,model.noteHeld);
   button(canvas,kPanic,"PANIC",true,false,theme::danger);
   drawText(canvas,10,198,model.candidateSpeech?model.notice:model.companionEnabled?"DRAG TIMBRE / XY: TOUCH TO PLAY / SEQ: LOOP":
            "DRAG VALUES    HOLD NOTE TO AUDITION",theme::muted,1,50);
@@ -935,6 +936,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
       UiAction{ActionType::SetPage,static_cast<int16_t>(Page::Profiles)}:
       UiAction{ActionType::NextProfile},model.profiles>1))return;
   if(model.companionEnabled){
+    if(model.candidateSpeech&&captureButton(kTrack,{ActionType::Panic},model.companionReady))return;
     if(!model.candidateSpeech&&captureButton(kTrack,{ActionType::SetPage,static_cast<int16_t>(Page::Presets)}))return;
   }else if(captureButton(kTrack,{ActionType::SelectTrack,
       static_cast<int16_t>(model.tracks?(model.trackIndex+1)%model.tracks:0)},model.tracks>1))return;
@@ -945,7 +947,10 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
         capture_=controlRect(i);index_=i;gesture_=Gesture::Control;drag(x,y);return;
       }
     }
-    if(model.candidateSpeech){if(captureButton(kPlay,{ActionType::Refresh},!model.candidateBusy))return;}
+    if(model.candidateSpeech){
+      if(captureButton(kPlay,{ActionType::Refresh},!model.candidateBusy))return;
+      if(captureButton(kNote,{ActionType::Refresh,1},!model.candidateBusy))return;
+    }
     else if(captureButton(kPlay,{ActionType::TogglePlay},model.transportSupported))return;
     if(captureButton(kPanic,{ActionType::Panic}))return;
     if(kNote.contains(x,y)&&model.notesSupported){gesture_=Gesture::Note;emit({ActionType::NoteOn});return;}
