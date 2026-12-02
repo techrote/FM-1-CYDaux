@@ -22,6 +22,18 @@ inline bool scalarValue(unsigned selector, unsigned midi7, unsigned& native) {
              selector == 6 ? 36 + 48*midi7/127 : 2*midi7;
     return true;
 }
+// Herald voice draft sliders use the same native ranges as encodeDefault.
+inline constexpr std::array<unsigned,4> heraldVoiceMin{{0,36,50,36}};
+inline constexpr std::array<unsigned,4> heraldVoiceMax{{4,84,200,84}};
+inline unsigned heraldVoiceValue(unsigned index,unsigned normalized) {
+    const auto lo=heraldVoiceMin[index], hi=heraldVoiceMax[index];
+    return lo+(normalized*(hi-lo)+63u)/127u;
+}
+inline unsigned heraldVoicePosition(unsigned index,unsigned value) {
+    const auto lo=heraldVoiceMin[index], hi=heraldVoiceMax[index];
+    const auto bounded=value<lo?lo:value>hi?hi:value;
+    return ((bounded-lo)*127u+(hi-lo)/2u)/(hi-lo);
+}
 inline bool valid(const Event& e) {
     if (e.version != 1 || e.source >= 4 || e.kind >= 5 ||
         e.urgency > 3 || e.certainty > 3 || !e.revision) return false;

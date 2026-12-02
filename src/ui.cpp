@@ -1,4 +1,5 @@
 #include "fm1/ui.hpp"
+#include "fm1/population_payload.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -744,6 +745,7 @@ void drawSetup(Canvas& canvas,const UiModel& model) {
 }
 namespace {
 constexpr Rect heraldTab(int i) { return {i*80,206,80,34}; }
+constexpr Rect heraldVoice(int row) { return {8,36+row*31,158,27}; }
 constexpr Rect heraldMinus(int row) { return {174,36+row*31,58,27}; }
 constexpr Rect heraldPlus(int row) { return {248,36+row*31,64,27}; }
 constexpr Rect heraldDigit(int row,int digit) { return {8+digit*62,51+row*64,56,22}; }
@@ -767,6 +769,12 @@ void drawHerald(Canvas& canvas,const UiModel& model) {
       else std::snprintf(value,sizeof value,"%u",unsigned(f[field]));
       drawText(canvas,8,38+row*31,labels[(page==0?0:4)+row],theme::muted);
       drawText(canvas,8,48+row*31,value,theme::text,1);
+      if(page==2) {
+        const auto r=heraldVoice(row);
+        const int pos=int(population::heraldVoicePosition(unsigned(row),f[field]));
+        fill(canvas,r.x,r.y+23,r.w,3,theme::line);
+        fill(canvas,r.x,r.y+23,1+pos*(r.w-1)/127,3,theme::blue);
+      }
       button(canvas,heraldMinus(row),"-"); button(canvas,heraldPlus(row),"+");
     }
   } else if(page==1) {
@@ -842,6 +850,10 @@ void Ui::drag(int x,int y){
     const int value=scalePosition(x,capture_.x+7,capture_.w-14);
     if(value!=lastA_)emit({ActionType::SetControl,static_cast<int16_t>(index_),static_cast<int16_t>(value)});
     lastA_=value;
+  }else if(gesture_==Gesture::HeraldVoice){
+    const int value=scalePosition(x,capture_.x,capture_.w);
+    if(value!=lastA_)emit({ActionType::SetLevel,int16_t(index_),int16_t(value)});
+    lastA_=value;
   }else if(gesture_==Gesture::Level){
     const int value=127-scalePosition(y,capture_.y+58,56);
     if(value!=lastA_)emit({ActionType::SetLevel,static_cast<int16_t>(index_),static_cast<int16_t>(value)});
@@ -899,6 +911,9 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
     if(page==0||page==2){
       for(int row=0;row<4;++row){
         const int16_t field=int16_t((page==0?0:6)+row);
+        if(page==2 && heraldVoice(row).contains(x,y)) {
+          capture_=heraldVoice(row);index_=field;gesture_=Gesture::HeraldVoice;drag(x,y);return;
+        }
         if(captureButton(heraldMinus(row),{ActionType::SetControl,field,-1}))return;
         if(captureButton(heraldPlus(row),{ActionType::SetControl,field,1}))return;
       }
