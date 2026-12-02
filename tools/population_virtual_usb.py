@@ -174,6 +174,14 @@ def exercise(controller,usb,image,name,out):
                     response=bytes(result).hex()
                     trace.append({"request":value,"reply":response,"time_ms":endpoint.now})
                     client.send(str(endpoint.now)+" "+response)
+                elif op=="DROP":
+                    require(value=="0" and sock is not None,"invalid explicit retirement")
+                    drop(); trace.append({"transport":"retired","time_ms":endpoint.now})
+                    client.send(str(endpoint.now))
+                elif op=="CONNECT":
+                    require(value=="0" and sock is None,"invalid explicit connection")
+                    connect(); trace.append({"transport":"authenticated","time_ms":endpoint.now})
+                    client.send(str(endpoint.now))
                 elif op=="ADVANCE":
                     target.send(command)
                     response=target.read("CYDAUX_USB PCM ")
@@ -217,6 +225,14 @@ def main():
                         str(ROOT/"src/companion.cpp"),str(ROOT/"src/ui.cpp"),str(ROOT/"src/profiles.cpp"),
                         str(ROOT/"tools/population_virtual_controller.cpp"),
                         "-o",str(controller)],check=True)
+        radio_controller=d/"radio-controller"
+        subprocess.run(["g++","-std=c++17","-O2","-Wall","-Wextra","-Werror","-fsanitize=undefined",
+                        "-fsanitize-undefined-trap-on-error","-I"+str(ROOT/"include"),
+                        str(ROOT/"src/companion.cpp"),str(ROOT/"src/ui.cpp"),str(ROOT/"src/profiles.cpp"),
+                        str(ROOT/"tools/population_radio_controller.cpp"),
+                        "-o",str(radio_controller)],check=True)
+        radio_out=args.out/"radio-binding"
+        radio_out.mkdir()
         # Same pinned Rust and local path crates used by PLATFORM; offline only.
         project=d/"usb"
         (project/"src").mkdir(parents=True)
@@ -230,6 +246,8 @@ def main():
         usb=project/"target/release/cydaux-population-usb"
         for name,image in images.items():
             exercise(controller,usb,image,name,args.out)
+            exercise(radio_controller,usb,image,name,radio_out)
+            print("POPULATION_RADIO_BINDING_PASS",name,flush=True)
             if args.simulator:
                 from population_simulator_witness import exercise_simulator
                 exercise_simulator(args.simulator.resolve(),usb,image,name,args.out,sys.modules[__name__])
@@ -241,6 +259,9 @@ def main():
         "Herald initial and reconnected events are driven by shared native touch hit-testing. Chimeravox reconnect remains scripted. No physical touch or live device UI claim.\n"
         "Each WAV is unmodified stereo target PCM at 44100 Hz. These are bounded excerpts, not complete phrases.\n"
         "See exchanges.json (per instrument) for exact PCM counts, hashes, and request/reply frames.\n"
+        "radio-binding/ additionally exercises the actual loop-owned CandidateRadio adapter via TCP and virtual USB.\n"
+        "Its advance-03/04 are lease-expiry and fresh-idle silence; advance-05 is explicit fresh speech.\n"
+        "No ESP32 radio/FreeRTOS scheduling or physical claim is implied by the native radio-binding witness.\n"
         "No installation, flashing, subjective audition or independent acceptance is implied.\n")
     (args.out/"pins.json").write_text(json.dumps({"archive_sha256":ARCHIVE_SHA,"emulator":EMU_REV,
         "images":IMAGES,"controller_revision":subprocess.check_output(["git","-C",str(ROOT),"rev-parse","HEAD"],text=True).strip(),
