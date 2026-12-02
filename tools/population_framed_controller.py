@@ -67,6 +67,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
     parser.add_argument("--cc",choices=["gcc","clang"],required=True)
+    parser.add_argument('--tcp',action='store_true',help='route C++ frames through actual authenticated bridge')
     args=parser.parse_args()
     source=args.source.resolve()
     assert subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()==REV
@@ -90,15 +91,18 @@ def main():
                                      source/"platform/companion/cyd_endpoint.c"]):
                 obj=d/f"{i}.o"
                 subprocess.run([args.cc,"-std=c11",*flags,"-Wno-unused-function","-Wno-unused-variable",
-                                "-DPOP_TYPED_FRAME_CANDIDATE",*(["-DPOP_HERALD"] if herald else []),
+                                "-DPOP_TYPED_FRAME_CANDIDATE",*(["-fPIC"] if args.tcp else []),*(["-DPOP_HERALD"] if herald else []),
                                 "-I"+str(source/"platform/companion"),"-I"+str(source/"platform/emulator"),
                                 "-c",str(path),"-o",str(obj)],check=True)
                 objects.append(str(obj))
-            exe=d/"paired"
-            subprocess.run([cxx,"-std=c++17",*flags,"-I"+str(ROOT/"include"),
+            exe=d/("paired.so" if args.tcp else "paired")
+            subprocess.run([cxx,"-std=c++17",*flags,*(["-shared","-fPIC","-DPOP_FRAMED_LIBRARY"] if args.tcp else []),"-I"+str(ROOT/"include"),
                             str(ROOT/"src/companion.cpp"),str(ROOT/"tools/population_framed_controller.cpp"),
                             *objects,"-o",str(exe)],check=True)
-            subprocess.run([str(exe),"herald" if herald else "chimera"],check=True)
+            if args.tcp:
+                subprocess.run(["python3",str(ROOT/"tools/population_framed_tcp.py"),str(exe),"herald" if herald else "chimera"],check=True)
+            else:
+                subprocess.run([str(exe),"herald" if herald else "chimera"],check=True)
     print("PLATFORM "+REV)
 if __name__=="__main__":
     main()

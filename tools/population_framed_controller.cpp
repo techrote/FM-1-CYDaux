@@ -10,7 +10,12 @@ unsigned actual_pcm();
 void actual_tick(uint32_t);
 void actual_disconnect();
 }
-int main(int argc,char** argv) {
+using Exchange = size_t (*)(const uint8_t*,size_t,uint32_t,uint8_t*);
+static Exchange transport=actual_receive;
+extern "C" void set_framed_transport(Exchange exchange) {
+    transport=exchange?exchange:actual_receive;
+}
+extern "C" int run_framed_controller(int argc,char** argv) {
     assert(argc==2);
     const bool herald=argv[1][0]=='h';
     const auto profile=herald?CandidateProfile::Herald:CandidateProfile::Chimeravox;
@@ -21,7 +26,7 @@ int main(int argc,char** argv) {
     auto exchange=[&](const MidiMessage& m,Reply expected) {
         assert(m.size && s.pending());
         uint8_t out[63]{};
-        const size_t n=actual_receive(m.data.data(),m.size,now,out);
+        const size_t n=transport(m.data.data(),m.size,now,out);
         assert(n>=15 && n<=sizeof out);
         // A wrong-session reply cannot consume the live request.
         auto id=out[7]; out[7]^=1;
@@ -73,7 +78,7 @@ int main(int argc,char** argv) {
     const auto lost=s.applied(1,now);
     assert(lost.size);
     uint8_t delayed[63]{};
-    const size_t n=actual_receive(lost.data.data(),lost.size,now,delayed);
+    const size_t n=transport(lost.data.data(),lost.size,now,delayed);
     now+=kCompanionTimeoutMs;
     assert(s.receive(delayed,n,now)==Reply::Invalid && !s.ready() && !s.historyKnown());
     assert(!s.discover(now).size && !s.begin(profile,42));
@@ -90,4 +95,8 @@ int main(int argc,char** argv) {
     assert(!s.panic(now).size && !s.currentKnown() && !s.historyKnown());
     assert(actual_pcm()==0);
     std::printf("FRAMED_CONTROLLER_PASS profile=%s nonzero_samples=%u\n",argv[1],audible);
+    return 0;
 }
+#ifndef POP_FRAMED_LIBRARY
+int main(int argc,char** argv) { return run_framed_controller(argc,argv); }
+#endif

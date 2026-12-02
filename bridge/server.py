@@ -25,12 +25,27 @@ CY1_PREFIX = (0xF0, 0x7D, 0x43, 0x59, 1, 0)
 CY1_SIZES = {1: 1, 2: 6, 3: 0, 4: 23, 5: 2, 6: 1, 7: 2, 8: 0, 9: 1}
 
 
-def valid_cy1_envelope(message: tuple[int, ...]) -> bool:
+def valid_cy1_envelope(message: tuple[int, ...], candidate: int = 0) -> bool:
     if (len(message) < 15 or message[:6] != CY1_PREFIX
             or len(message) != 15 + message[13] or message[-1] != 0xF7
             or any(value > 127 for value in message[1:-1])):
         return False
     op, size = message[6], message[13]
+    # Explicit server-side evaluator opt-in, not a production registration.
+    # Only controller-to-endpoint operations supported by the pinned candidate.
+    if candidate in (6, 7):
+        if op == 1:
+            return size == 1 and message[14] == candidate
+        if op == 16:
+            return size == 1 and message[14] <= 1
+        if candidate == 7:
+            return ((op == 12 and size == 16) or
+                    (op == 14 and size == 1 and message[14] < 4) or
+                    (op == 8 and size == 0))
+        if op not in (5, 8, 10, 11):
+            return False
+    elif op == 1 and size == 1 and message[14] in (6, 7):
+        return False
     # Mirror the already implemented CY1 speech codec, not a new wire format.
     if op == 10:
         if not 5 <= size <= 47:
@@ -61,6 +76,7 @@ class Session:
     companion_session: int = 0
     companion_sequence: int = 0
     companion_notes: bool = False
+    population_candidate: int = 0
 
     @property
     def companion_epoch(self) -> bool:
@@ -74,7 +90,7 @@ class Session:
         This does not negotiate capabilities or acknowledge a device. The
         endpoint/controller own those checks. Unmodified Fune ignores CY1.
         """
-        if not valid_cy1_envelope(message):
+        if not valid_cy1_envelope(message, self.population_candidate):
             return
         session = sum(message[7 + i] << (7 * i) for i in range(4))
         sequence = message[11] | message[12] << 7
@@ -98,7 +114,7 @@ class Session:
             # Do not allow an equal-sequence Panic to cancel Note release duty.
             return
         if (message[6] == 7 and message[13] == 2 and message[15] > 0
-                or message[6] in (10, 11)):
+                or message[6] in (10, 11, 12)):
             # A partial speech upload also owns release responsibility: Panic
             # retires staged text as well as active speech and notes.
             self.companion_notes = True
@@ -152,7 +168,7 @@ class Session:
                 # Reject these locally before forwarding so release tracking
                 # cannot diverge. Other SysEx namespaces/versions are unchanged.
                 if message[:6] == CY1_PREFIX:
-                    if not valid_cy1_envelope(message):
+                    if not valid_cy1_envelope(message, self.population_candidate):
                         raise ValueError("Invalid CY1 operation or payload size")
                     # An authenticated TCP lifetime owns exactly one CY1 epoch.
                     # An old firmware lease can outlive a dropped TCP socket:
@@ -222,6 +238,7 @@ class BridgeServer:
         profile: str = "sloop",
         name: str | None = None,
         clock=time.monotonic,
+        population_candidate: int = 0,
     ) -> None:
         if mode not in ("mock", "midi") or profile not in PROFILES:
             raise ValueError("Unknown bridge mode or profile")
@@ -229,6 +246,9 @@ class BridgeServer:
             raise ValueError("Native companion profiles require an actual negotiated endpoint; mock unsupported")
         if not token or len(token) > 128:
             raise ValueError("Token must contain 1..128 characters")
+        if population_candidate not in (0, 6, 7) or (population_candidate and mode != "midi"):
+            raise ValueError("Population candidate requires explicit actual MIDI mode and ID 6 or 7")
+        self.population_candidate = population_candidate
         self.endpoint = endpoint
         self.token = token
         self.mode = mode
@@ -292,6 +312,7 @@ class BridgeServer:
             return
         self.client = Client(connection, Session(
             self.endpoint, self.token, self.mode, self.profile, self.name,
+            population_candidate=self.population_candidate,
         ), now)
 
     def _read(self, now: float) -> None:
