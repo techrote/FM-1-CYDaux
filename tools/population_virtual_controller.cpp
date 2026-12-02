@@ -120,11 +120,11 @@ int main(int argc,char** argv) {
     unsigned tail=0;
     assert(advance(160,tail)>256);
     if(herald) { htap(155,145); hflush(Reply::Observed); assert(std::string(link.model().heraldApplied).find("P84 RATE200")!=std::string::npos); }
-    else { tap(55,178); flushSurface(Reply::Observed); assert(std::string(link.model().controls[2].display)=="84"); }
+    else { tap(130,220); assert(link.model().page==Page::XY); tap(55,178); flushSurface(Reply::Observed); assert(std::string(link.model().controls[2].display)=="84"); assert(std::string(link.model().candidateAudio).find("AUDIO SESSION")!=std::string::npos && std::string(link.model().candidateAudio).find("P84")!=std::string::npos); }
     assert(s.currentKnown() && s.current().controls[6]==84 &&
            s.current().owner==(herald?36:84) && s.current().origin==Origin::Current);
     if(herald) { htap(260,145); hflush(Reply::Observed); assert(std::string(link.model().heraldHistory).find("R65535")!=std::string::npos); }
-    else { tap(155,178); flushSurface(Reply::Observed); assert(std::string(link.model().notice).find("START SESSION")!=std::string::npos); }
+    else { tap(155,178); flushSurface(Reply::Observed); assert(std::string(link.model().notice).find("START SESSION")!=std::string::npos); assert(std::string(link.model().candidateHistory).find("START SESSION")!=std::string::npos); }
     assert(s.historyKnown() && s.history().valid && s.history().hasEvent==herald &&
            s.history().origin==Origin::Current);
     if(herald) assert(s.history().event.revision==65535);
@@ -133,9 +133,10 @@ int main(int argc,char** argv) {
     advance(150,tail); assert(tail==0);
     link.dispatch({ActionType::Refresh,int16_t(herald?1:0)}); flushSurface(Reply::Observed);
     assert(!s.current().active);
+    if(!herald) assert(std::string(link.model().candidateAudio).find("AUDIO ABSENT")!=std::string::npos);
     advance(1650,tail); link.tick(now);
     assert(!s.ready() && !s.currentKnown() && link.needsClose() && !link.take(now,false).size);
-    if(!herald) { link.tick(now); tap(260,178); assert(!link.take(now,false).size && !link.model().companionReady); }
+    if(!herald) { link.tick(now); tap(260,178); assert(!link.take(now,false).size && !link.model().companionReady); assert(std::string(link.model().candidateAudio).find("READ")!=std::string::npos && std::string(link.model().candidateHistory).find("READ")!=std::string::npos); }
     if(herald) { link.tick(now); htap(80,180); assert(!link.take(now,false).size && !link.model().companionReady); }
     link.transportLost(generation,now); ++generation;
     assert(link.begin(profile,CompanionSource::EmulatedFirmware,generation,43,now));
