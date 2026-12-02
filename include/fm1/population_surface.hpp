@@ -185,6 +185,8 @@ private:
         if(m.size) { out_=m; job_=job; }
     }
     void sync() {
+        formatCurrentDetail(model_.candidateReceiptDetail,sizeof model_.candidateReceiptDetail,
+                            matched() && session_.currentKnown()?&session_.current():nullptr);
         model_.companionReady=matched();
         model_.connection=matched()?ConnectionState::Connected:ConnectionState::Offline;
         model_.candidateBusy=!idle();

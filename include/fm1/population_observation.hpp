@@ -1,5 +1,6 @@
 #pragma once
 #include "fm1/population_payload.hpp"
+#include <cstdio>
 
 namespace fm1::population {
 // Candidate receipt decoder for PLATFORM cb3c87664141 population_wire.h.
@@ -15,6 +16,12 @@ struct CurrentObservation {
     uint32_t commandVersion=0, panicSerial=0;
     Origin origin=Origin::Absent;
 };
+// Shared presentation of the exact applied receipt, not a local draft or meter.
+inline void formatCurrentDetail(char* out, std::size_t size, const CurrentObservation* v) {
+    if(!v) { std::snprintf(out,size,"OWNER / CMD / PANIC: UNKNOWN"); return; }
+    std::snprintf(out,size,"OWNER %u CMD %lu PANIC %lu",unsigned(v->owner),
+        static_cast<unsigned long>(v->commandVersion),static_cast<unsigned long>(v->panicSerial));
+}
 struct HistoryObservation {
     bool valid=false, hasEvent=false;
     Event event{};
