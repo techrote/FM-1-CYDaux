@@ -71,6 +71,13 @@ struct UiModel {
     uint32_t transmitted = 0, received = 0, revision = 0;
     uint32_t interactionEpoch = 0; // Retires touch captures across round-trip context changes.
     char notice[72] = "Demo: no instrument needed";
+    // Explicit opt-in speech candidate surface; legacy models default false.
+    bool candidateSpeech=false, candidateBusy=false;
+    char candidateAudio[52]{}, candidateHistory[52]{};
+    // Candidate Herald surface: local draft fields are never device readbacks.
+    bool candidateHerald=false, heraldSubmitEnabled=false;
+    std::array<uint16_t,10> heraldFields{};
+    char heraldCanonical[52]{}, heraldApplied[52]{}, heraldHistory[52]{};
 };
 enum class ActionType : uint8_t {
     SetPage, SelectTrack, NextProfile, SetControl, SetLevel, SetXY,

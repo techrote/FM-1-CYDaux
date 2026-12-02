@@ -1,0 +1,111 @@
+"""Actual native simulator mode through the frozen virtual USB endpoint."""
+import json
+from population_simulator_route import SimulatorRoute
+
+
+def exercise_simulator(simulator, usb, image, name, out, witness):
+    require = witness.require
+    out = out / ("simulator-" + name)
+    with SimulatorRoute(simulator, usb, image, name, out) as route:
+        command = route.command
+        flush = route.flush
+        route.connect(71)
+        if name == "semantic_herald":
+            # Sustained, previously qualified event and voice settings.
+            for _ in range(3): command("tap 280 48")
+            command("tap 280 110")
+            command("tap 280 141")
+            command("tap 120 220")
+            for _ in range(7): command("tap 35 65")
+            command("tap 200 220")
+            for _ in range(3): command("tap 280 48")
+            for _ in range(24): command("tap 280 79")
+            for _ in range(75): command("tap 280 110")
+            for _ in range(12): command("tap 200 141")
+            command("tap 80 180")
+            flush(2)
+            command("tap 280 220")
+            command("tap 55 145")
+            require("REV65535" in flush(6)["canonical"], "missing canonical event")
+        else:
+            command("tap 289 42")
+            command("down 150 125")
+            command("up 150 125")
+            flush(2)
+            command("tap 75 220")
+            command("tap 25 180")
+            # A single AA1 can finish before the 160 ms observation.
+            # Use the sustained phrase already qualified on the common surface.
+            rows = ("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM012")
+            for char in "AA1 IY2 UW1 OW2 AA1 IY2 UW1":
+                if char == " ":
+                    command("tap 100 180")
+                    continue
+                row = next(i for i, keys in enumerate(rows) if char in keys)
+                x = (20 if row == 1 else 5) + rows[row].index(char) * 31 + 14
+                command(f"tap {x} {99 + row * 25}")
+            command("tap 289 180")
+            flush(2)
+            flush(2)
+            command("tap 130 220")
+        capture = route.advance(160)
+        require(capture["nonzero_samples"] > 256, "no actual speech PCM")
+        command("tap 155 145" if name == "semantic_herald" else "tap 55 178")
+        state = flush(6)
+        require("AUDIO SESSION" in state["audio"] and "P84" in state["audio"],
+                "no expected applied session observation: " + repr(state))
+        if name == "semantic_herald":
+            require("RATE200" in state["audio"], "missing applied rate")
+        command("tap 260 145" if name == "semantic_herald" else "tap 155 178")
+        history = flush(6)["history"]
+        require("START SESSION" in history, "missing started history: " + history)
+        if name == "semantic_herald":
+            require("R65535" in history, "wrong started revision")
+        command("frame " + str((out / "applied.ppm").resolve()))
+        require((out / "applied.ppm").stat().st_size > 230400, "missing framebuffer")
+        command("tap 240 180" if name == "semantic_herald" else "tap 260 178")
+        flush(2)
+        panic = route.advance(150)
+        require(panic["tail_nonzero_samples"] == 0, "panic did not silence")
+        route.retire()
+        require(not command("state")["ready"] and not command("take")["tx"], "stale replay")
+        require(route.connect(72)["ready"], "fresh authenticated route refused")
+        require(route.drain()["ready"], "fresh route drain failed")
+        lease_wait = route.lease_wait
+        require(lease_wait is not None and lease_wait["nonzero_samples"] == 0,
+                "retired lease wait was not silent")
+        require(route.advance(100)["nonzero_samples"] == 0, "unexpected fresh-session replay")
+        if name == "semantic_herald":
+            command("tap 40 220")
+            command("tap 200 48")  # different source, new explicit event
+            command("tap 80 180")
+        else:
+            command("tap 75 220")
+            command("tap 233 180")  # clear local phrase, not target mutation
+            for char in "IY2 UW1 OW2 AA1":
+                if char == " ":
+                    command("tap 100 180")
+                    continue
+                row = next(i for i, keys in enumerate(rows) if char in keys)
+                x = (20 if row == 1 else 5) + rows[row].index(char) * 31 + 14
+                command(f"tap {x} {99 + row * 25}")
+            command("tap 289 180")
+            command("tap 130 220")
+        flush(2)
+        if name != "semantic_herald":
+            flush(2)
+        fresh = route.advance(160)
+        require(fresh["nonzero_samples"] > 256, "no fresh-session actual PCM")
+        if name == "semantic_herald":
+            command("tap 280 220")
+        command("tap 260 145" if name == "semantic_herald" else "tap 155 178")
+        require("START SESSION" in flush(6)["history"], "no fresh-session history")
+        command("tap 240 180" if name == "semantic_herald" else "tap 260 178")
+        flush(2)
+        fresh_panic = route.advance(150)
+        require(fresh_panic["tail_nonzero_samples"] == 0, "fresh panic did not silence")
+        route.retire()
+        command("quit")
+        require(route.client.p.wait(timeout=10) == 0, "simulator exit")
+        (out / "trace.json").write_text(json.dumps({"commands":route.trace,"speech":capture,"panic":panic,"lease_wait":lease_wait,"fresh_speech":fresh,"fresh_panic":fresh_panic},indent=2)+"\n")
+        print("POPULATION_SIMULATOR_PASS", name, flush=True)

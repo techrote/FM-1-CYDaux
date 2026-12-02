@@ -91,8 +91,8 @@ struct CompanionSnapshot {
     uint8_t outputPeak = 0; // Actual PCM peak since previous snapshot, independently scaled 0..127.
     uint16_t revision = 0;
 };
-MidiMessage encodeCompanion(const CompanionPacket&);
-bool decodeCompanion(const uint8_t*, std::size_t, CompanionPacket&);
+MidiMessage encodeCompanion(const CompanionPacket&, bool typedCandidate = false);
+bool decodeCompanion(const uint8_t*, std::size_t, CompanionPacket&, bool typedCandidate = false);
 MidiMessage companionDiscover(CompanionInstrument, uint32_t session, uint16_t sequence = 0);
 MidiMessage companionIdentity(const CompanionIdentity&, uint32_t session, uint16_t sequence);
 bool parseCompanionIdentity(const CompanionPacket&, CompanionIdentity&);

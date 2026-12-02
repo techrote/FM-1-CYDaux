@@ -222,11 +222,11 @@ void centerText(Canvas& canvas,Rect rect,const char* label,uint16_t color,
            rect.y+(rect.h-7*scale)/2,label,color,scale,maxChars);
 }
 void button(Canvas& canvas,Rect rect,const char* label,bool enabled=true,
-            bool active=false,uint16_t tint=theme::accent) {
+            bool active=false,uint16_t tint=theme::accent,std::size_t maxChars=12) {
   drawPanel(canvas,rect,active?theme::panelActive:theme::panel,active?tint:theme::line);
-  const int scale=rect.w>=60&&textWidth(label,2,12)<=rect.w-12?2:1;
+  const int scale=rect.w>=60&&textWidth(label,2,maxChars)<=rect.w-12?2:1;
   centerText(canvas,rect,label,enabled?(active?tint:theme::text):theme::muted,
-             scale,12);
+             scale,maxChars);
 }
 void valueText(Canvas& canvas,int x,int y,const ControlView& value,int scale=2) {
   char buffer[8];
@@ -315,10 +315,11 @@ void drawHeader(Canvas& canvas,const UiModel& model) {
   drawText(canvas,picker?122:137,39,picker?"LIST":">",theme::accent);
   drawPanel(canvas,kTrack,theme::panel);
   char text[32];
-  if(model.companionEnabled)std::snprintf(text,sizeof(text),"PRESET %02u >",static_cast<unsigned>(model.presetIndex+1));
+  if(model.candidateSpeech)std::snprintf(text,sizeof(text),"PANIC");
+  else if(model.companionEnabled)std::snprintf(text,sizeof(text),"PRESET %02u >",static_cast<unsigned>(model.presetIndex+1));
   else std::snprintf(text,sizeof(text),"T%u  CH%02u >",static_cast<unsigned>(model.trackIndex+1),
                 static_cast<unsigned>(model.midiChannel));
-  centerText(canvas,kTrack,text,theme::text);
+  centerText(canvas,kTrack,text,model.candidateSpeech?theme::danger:theme::text);
   drawPanel(canvas,kBank,theme::panelActive,theme::accent);
   std::snprintf(text,sizeof(text),"%u/2",static_cast<unsigned>(model.controlBank+1));
   centerText(canvas,kBank,text,theme::accent);
@@ -352,12 +353,24 @@ void drawControls(Canvas& canvas,const UiModel& model) {
            originColor(control.origin));
   }
   const bool running=model.companionEnabled?model.sequence.running:model.playing;
-  button(canvas,kPlay,running?"STOP":(model.companionEnabled?"LOOP":"PLAY"),model.transportSupported,running,
+  if(model.candidateSpeech)button(canvas,kPlay,"READ",!model.candidateBusy);
+  else button(canvas,kPlay,running?"STOP":(model.companionEnabled?"LOOP":"PLAY"),model.transportSupported,running,
           model.companionEnabled||model.playingKnown?theme::accent:theme::amber);
-  button(canvas,kNote,model.noteHeld?"HELD":"NOTE",model.notesSupported,model.noteHeld);
+  if(model.candidateSpeech)button(canvas,kNote,"HISTORY",!model.candidateBusy);
+  else button(canvas,kNote,model.noteHeld?"HELD":"NOTE",model.notesSupported,model.noteHeld);
   button(canvas,kPanic,"PANIC",true,false,theme::danger);
-  drawText(canvas,10,198,model.companionEnabled?"DRAG TIMBRE / XY: TOUCH TO PLAY / SEQ: LOOP":
+  drawText(canvas,10,198,model.candidateSpeech?model.notice:model.companionEnabled?"DRAG TIMBRE / XY: TOUCH TO PLAY / SEQ: LOOP":
            "DRAG VALUES    HOLD NOTE TO AUDITION",theme::muted,1,50);
+}
+void drawCandidateAudio(Canvas& canvas,const UiModel& model) {
+  drawPanel(canvas,{8,60,304,92},theme::panel);
+  drawText(canvas,14,69,model.sourceLabel,theme::muted,1,48);
+  drawText(canvas,14,93,model.candidateAudio,theme::text,1,48);
+  drawText(canvas,14,119,model.candidateHistory,theme::text,1,48);
+  button(canvas,kPlay,"APPLIED",!model.candidateBusy);
+  button(canvas,kNote,"HISTORY",!model.candidateBusy);
+  button(canvas,kPanic,"PANIC",model.companionReady,false,theme::danger);
+  drawText(canvas,10,198,model.notice,theme::muted,1,50);
 }
 void drawSpeech(Canvas& canvas,const UiModel& model) {
   drawPanel(canvas,{8,60,304,24},theme::panel);
@@ -378,18 +391,19 @@ void drawSpeech(Canvas& canvas,const UiModel& model) {
   for(int row=0;row<3;++row)for(int key=0;key<counts[row];++key){
     char label[2]={rows[row][key],0};
     const bool enabled=row<2||key<7||model.speechMode==1;
-    button(canvas,speechKeyRect(row,key),label,enabled);
+    // The label contains one glyph; bound both measurement and rendering to it.
+    button(canvas,speechKeyRect(row,key),label,enabled,false,theme::accent,1);
   }
   button(canvas,kSpeechMode,model.speechMode?"PHON":"TEXT",true,true,theme::blue);
   button(canvas,kSpeechSpace,"SPACE");
   button(canvas,kSpeechBack,"DEL",model.speechLength>0);
   button(canvas,kSpeechClear,"CLR",model.speechLength>0);
-  button(canvas,kSpeechSend,"SEND",model.speechLength>0,false,theme::accent);
+  button(canvas,kSpeechSend,"SEND",model.speechLength>0&&(!model.candidateSpeech||!model.candidateBusy),false,theme::accent);
   char footer[52];
   std::snprintf(footer,sizeof footer,"%s / %u/%u / SEND USES CY1 APPLIED STATE",
       model.speechMode?"PHONETIC":"TEXT",static_cast<unsigned>(model.speechLength),
       static_cast<unsigned>(kUiSpeechTextMax));
-  drawText(canvas,10,198,footer,model.speechSupported?theme::muted:theme::line,1,50);
+  drawText(canvas,10,198,model.candidateSpeech?model.notice:footer,model.speechSupported?theme::muted:theme::line,1,50);
 }
 void drawMix(Canvas& canvas,const UiModel& model) {
   if(model.companionEnabled&&model.speechSupported){drawSpeech(canvas,model);return;}
@@ -727,10 +741,64 @@ void drawSetup(Canvas& canvas,const UiModel& model) {
   button(canvas,kSetupBack,"BACK");
 }
 }
+namespace {
+constexpr Rect heraldTab(int i) { return {i*80,206,80,34}; }
+constexpr Rect heraldMinus(int row) { return {174,36+row*31,58,27}; }
+constexpr Rect heraldPlus(int row) { return {248,36+row*31,64,27}; }
+constexpr Rect heraldDigit(int row,int digit) { return {8+digit*62,51+row*64,56,22}; }
+constexpr Rect heraldSend{8,170,148,24}, heraldPanic{164,170,148,24};
+constexpr Rect heraldRead(int i) { return {8+i*104,131,96,29}; }
+constexpr int heraldPowers[5]={10000,1000,100,10,1};
+void drawHerald(Canvas& canvas,const UiModel& model) {
+  drawText(canvas,8,5,"SEMANTIC HERALD",theme::text,2);
+  drawText(canvas,8,24,model.companionReady?"MATCHED / LOCAL DRAFT":"OFFLINE / LOCAL DRAFT",theme::muted);
+  const auto& f=model.heraldFields;
+  const int page=int(model.page);
+  if(page==0||page==2) {
+    static constexpr const char* labels[]={"SOURCE","KIND","URGENCY","CERTAINTY","STYLE","PITCH","RATE %","OWNER NOTE"};
+    static constexpr const char* kinds[]={"SIGNAL","CHANGE","CONFLICT","ACK","CANCEL"};
+    static constexpr const char* styles[]={"SPOKEN","SUNG","RHYTHMIC","WHISPER","ABSTRACT"};
+    for(int row=0;row<4;++row) {
+      const int field=(page==0?0:6)+row;
+      char value[24];
+      if(field==1&&f[field]<5) std::snprintf(value,sizeof value,"%s",kinds[f[field]]);
+      else if(field==6&&f[field]<5) std::snprintf(value,sizeof value,"%s",styles[f[field]]);
+      else std::snprintf(value,sizeof value,"%u",unsigned(f[field]));
+      drawText(canvas,8,38+row*31,labels[(page==0?0:4)+row],theme::muted);
+      drawText(canvas,8,48+row*31,value,theme::text,1);
+      button(canvas,heraldMinus(row),"-"); button(canvas,heraldPlus(row),"+");
+    }
+  } else if(page==1) {
+    for(int row=0;row<2;++row) {
+      char value[28]; std::snprintf(value,sizeof value,"%s %05u",row?"REFERENCE":"REVISION",unsigned(f[4+row]));
+      drawText(canvas,8,36+row*64,value,theme::text,2);
+      for(int d=0;d<5;++d) {
+        char label[10]; std::snprintf(label,sizeof label,"+%d",heraldPowers[d]);
+        button(canvas,heraldDigit(row,d),label);
+        auto rect=heraldDigit(row,d); rect.y+=25;
+        std::snprintf(label,sizeof label,"-%d",heraldPowers[d]); button(canvas,rect,label);
+      }
+    }
+  } else if(page==3) {
+    drawText(canvas,8,43,model.heraldCanonical,theme::text,1,50);
+    drawText(canvas,8,72,model.heraldApplied,theme::text,1,50);
+    drawText(canvas,8,101,model.heraldHistory,theme::text,1,50);
+    button(canvas,heraldRead(0),"CANON",!model.candidateBusy);
+    button(canvas,heraldRead(1),"APPLIED",!model.candidateBusy);
+    button(canvas,heraldRead(2),"HISTORY",!model.candidateBusy);
+  }
+  button(canvas,heraldSend,"SEND EVENT",model.heraldSubmitEnabled);
+  button(canvas,heraldPanic,"PANIC",model.companionReady,false,theme::danger);
+  drawText(canvas,8,197,model.notice,theme::muted,1,50);
+  static constexpr const char* tabs[]={"EVENT","IDS","VOICE","OBS"};
+  for(int i=0;i<4;++i)button(canvas,heraldTab(i),tabs[i],true,page==i);
+}
+}
 void Ui::render(Canvas& target,const UiModel& model) const {
   ThemedCanvas themed(target,model.themeIndex);
   Canvas& canvas=model.companionEnabled?static_cast<Canvas&>(themed):target;
   canvas.fillRect(0,0,kScreenWidth,kScreenHeight,theme::background);
+  if(model.candidateHerald){drawHerald(canvas,model);return;}
   if(model.setupActive){drawSetup(canvas,model);return;}
   if(model.page==Page::Profiles){drawProfilePicker(canvas,model);return;}
   if(model.companionEnabled&&model.page==Page::XY&&model.fullscreenXY){drawFullscreenXY(canvas,model);return;}
@@ -738,7 +806,7 @@ void Ui::render(Canvas& target,const UiModel& model) const {
   switch(model.page){
     case Page::Play:drawControls(canvas,model);break;
     case Page::Mix:drawMix(canvas,model);break;
-    case Page::XY:drawXY(canvas,model);break;
+    case Page::XY:if(model.candidateSpeech)drawCandidateAudio(canvas,model);else drawXY(canvas,model);break;
     case Page::Link:drawLink(canvas,model);break;
     case Page::Sequence:drawSequence(canvas,model);break;
     case Page::Presets:drawPresets(canvas,model);break;
@@ -747,10 +815,10 @@ void Ui::render(Canvas& target,const UiModel& model) const {
   fill(canvas,0,205,kScreenWidth,1,theme::line);
   if(model.companionEnabled){
     static constexpr const char* labels[6]={"PLAY","STATE","XY","SEQ","BANK","LINK"};
-    for(int i=0;i<6;++i){
+    for(int i=0;i<(model.candidateSpeech?3:6);++i){
       const bool active=extendedPages[i]==model.page;const Rect rect=extendedTabRect(i);
       if(active)fill(canvas,rect.x+8,rect.y,rect.w-16,2,theme::accent);
-      const char* label=i==1&&model.speechSupported?"TEXT":labels[i];
+      const char* label=i==2&&model.candidateSpeech?"AUDIO":i==1&&model.speechSupported?"TEXT":labels[i];
       centerText(canvas,rect,label,active?theme::accent:theme::muted,1);
     }
   }else{
@@ -821,6 +889,29 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
     if(!enabled||!rect.contains(x,y))return false;
     capture_=rect;button_=action;gesture_=Gesture::Button;return true;
   };
+  if(model.candidateHerald){
+    for(int i=0;i<4;++i)if(captureButton(heraldTab(i),{ActionType::SetPage,int16_t(i)}))return;
+    if(captureButton(heraldSend,{ActionType::SpeechSubmit},model.heraldSubmitEnabled))return;
+    if(captureButton(heraldPanic,{ActionType::Panic},model.companionReady))return;
+    const int page=int(model.page);
+    if(page==0||page==2){
+      for(int row=0;row<4;++row){
+        const int16_t field=int16_t((page==0?0:6)+row);
+        if(captureButton(heraldMinus(row),{ActionType::SetControl,field,-1}))return;
+        if(captureButton(heraldPlus(row),{ActionType::SetControl,field,1}))return;
+      }
+    }else if(page==1){
+      for(int row=0;row<2;++row)for(int d=0;d<5;++d){
+        auto rect=heraldDigit(row,d);
+        if(captureButton(rect,{ActionType::SetControl,int16_t(4+row),int16_t(heraldPowers[d])}))return;
+        rect.y+=25;
+        if(captureButton(rect,{ActionType::SetControl,int16_t(4+row),int16_t(-heraldPowers[d])}))return;
+      }
+    }else if(page==3){
+      for(int i=0;i<3;++i)if(captureButton(heraldRead(i),{ActionType::Refresh,int16_t(i)},!model.candidateBusy))return;
+    }
+    return;
+  }
   if(model.setupActive){captureButton(kSetupBack,{ActionType::Configure});return;}
   if(model.page==Page::Profiles){
     if(captureButton(kProfileBack,{ActionType::SetPage,static_cast<int16_t>(Page::Link)}))return;
@@ -848,7 +939,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
     captureXY(kFullPad);return;
   }
   if(model.companionEnabled){
-    for(int i=0;i<6;++i)
+    for(int i=0;i<(model.candidateSpeech?3:6);++i)
       if(captureButton(extendedTabRect(i),{ActionType::SetPage,static_cast<int16_t>(extendedPages[i])}))return;
   }else for(int i=0;i<4;++i)
       if(captureButton(tabRect(i),{ActionType::SetPage,static_cast<int16_t>(i)}))return;
@@ -856,17 +947,27 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
       UiAction{ActionType::SetPage,static_cast<int16_t>(Page::Profiles)}:
       UiAction{ActionType::NextProfile},model.profiles>1))return;
   if(model.companionEnabled){
-    if(captureButton(kTrack,{ActionType::SetPage,static_cast<int16_t>(Page::Presets)}))return;
+    if(model.candidateSpeech&&captureButton(kTrack,{ActionType::Panic},model.companionReady))return;
+    if(!model.candidateSpeech&&captureButton(kTrack,{ActionType::SetPage,static_cast<int16_t>(Page::Presets)}))return;
   }else if(captureButton(kTrack,{ActionType::SelectTrack,
       static_cast<int16_t>(model.tracks?(model.trackIndex+1)%model.tracks:0)},model.tracks>1))return;
   if(captureButton(kBank,{ActionType::NextControlBank}))return;
+  if(model.candidateSpeech&&model.page==Page::XY){
+    if(captureButton(kPlay,{ActionType::Refresh},!model.candidateBusy))return;
+    if(captureButton(kNote,{ActionType::Refresh,1},!model.candidateBusy))return;
+    captureButton(kPanic,{ActionType::Panic},model.companionReady);return;
+  }
   if(model.page==Page::Play){
     for(int i=0;i<4;++i){
       if(controlRect(i).contains(x,y)&&model.controls[static_cast<std::size_t>(i)].enabled){
         capture_=controlRect(i);index_=i;gesture_=Gesture::Control;drag(x,y);return;
       }
     }
-    if(captureButton(kPlay,{ActionType::TogglePlay},model.transportSupported))return;
+    if(model.candidateSpeech){
+      if(captureButton(kPlay,{ActionType::Refresh},!model.candidateBusy))return;
+      if(captureButton(kNote,{ActionType::Refresh,1},!model.candidateBusy))return;
+    }
+    else if(captureButton(kPlay,{ActionType::TogglePlay},model.transportSupported))return;
     if(captureButton(kPanic,{ActionType::Panic}))return;
     if(kNote.contains(x,y)&&model.notesSupported){gesture_=Gesture::Note;emit({ActionType::NoteOn});return;}
   }else if(model.page==Page::Mix){
@@ -881,7 +982,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
       if(captureButton(kSpeechSpace,{ActionType::SpeechKey,static_cast<int16_t>(' ')}))return;
       if(captureButton(kSpeechBack,{ActionType::SpeechBackspace},model.speechLength>0))return;
       if(captureButton(kSpeechClear,{ActionType::SpeechClear},model.speechLength>0))return;
-      captureButton(kSpeechSend,{ActionType::SpeechSubmit},model.speechLength>0);return;
+      captureButton(kSpeechSend,{ActionType::SpeechSubmit},model.speechLength>0&&(!model.candidateSpeech||!model.candidateBusy));return;
     }
     if(model.companionEnabled){
       if(captureButton(kXYPanic,{ActionType::Panic}))return;
