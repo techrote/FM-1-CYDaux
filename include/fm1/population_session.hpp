@@ -120,6 +120,7 @@ public:
         return result;
     }
     bool ready() const { return ready_; }
+    uint32_t sessionId() const { return id_; }
     CandidateProfile profile() const { return profile_; }
     bool pending() const { return pending_; }
     bool currentKnown() const { return currentKnown_; }

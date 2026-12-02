@@ -73,6 +73,10 @@ struct UiModel {
     char notice[72] = "Demo: no instrument needed";
     // Explicit opt-in speech candidate surface; legacy models default false.
     bool candidateSpeech=false, candidateBusy=false;
+    // Candidate Herald surface: local draft fields are never device readbacks.
+    bool candidateHerald=false, heraldSubmitEnabled=false;
+    std::array<uint16_t,10> heraldFields{};
+    char heraldCanonical[52]{}, heraldApplied[52]{}, heraldHistory[52]{};
 };
 enum class ActionType : uint8_t {
     SetPage, SelectTrack, NextProfile, SetControl, SetLevel, SetXY,
