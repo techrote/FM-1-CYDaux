@@ -132,6 +132,8 @@ private:
         case Origin::Retired:return "RETIRED";default:return "ABSENT";}
     }
     void sync() {
+        formatCurrentDetail(model_.candidateReceiptDetail,sizeof model_.candidateReceiptDetail,
+                            matched() && session_.currentKnown()?&session_.current():nullptr);
         model_.companionReady=matched();
         model_.connection=matched()?ConnectionState::Connected:ConnectionState::Offline;
         model_.candidateBusy=!idle(); model_.heraldSubmitEnabled=idle()&&valid(event());
@@ -149,7 +151,7 @@ private:
         }
         if(session_.currentKnown()) {
             const auto& v=session_.current();
-            std::snprintf(a,sizeof a,"AUDIO %s %s P%u RATE%u N%u",origin(v.origin),v.active?"ON":"OFF",
+            std::snprintf(a,sizeof a,"AUDIO %s %s P%u RATE%u N%u",origin(v.origin),v.muted?"MUTED":v.active?"ON":"OFF",
                 unsigned(v.controls[6]),unsigned(v.controls[2]),unsigned(v.pending));
         }
         if(session_.historyKnown()) {

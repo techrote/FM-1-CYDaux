@@ -365,8 +365,9 @@ void drawControls(Canvas& canvas,const UiModel& model) {
 void drawCandidateAudio(Canvas& canvas,const UiModel& model) {
   drawPanel(canvas,{8,60,304,92},theme::panel);
   drawText(canvas,14,69,model.sourceLabel,theme::muted,1,48);
-  drawText(canvas,14,93,model.candidateAudio,theme::text,1,48);
-  drawText(canvas,14,119,model.candidateHistory,theme::text,1,48);
+  drawText(canvas,14,87,model.candidateAudio,theme::text,1,48);
+  drawText(canvas,14,104,model.candidateReceiptDetail,theme::muted,1,48);
+  drawText(canvas,14,121,model.candidateHistory,theme::text,1,48);
   button(canvas,kPlay,"APPLIED",!model.candidateBusy);
   button(canvas,kNote,"HISTORY",!model.candidateBusy);
   button(canvas,kPanic,"PANIC",model.companionReady,false,theme::danger);
@@ -781,8 +782,9 @@ void drawHerald(Canvas& canvas,const UiModel& model) {
     }
   } else if(page==3) {
     drawText(canvas,8,43,model.heraldCanonical,theme::text,1,50);
-    drawText(canvas,8,72,model.heraldApplied,theme::text,1,50);
-    drawText(canvas,8,101,model.heraldHistory,theme::text,1,50);
+    drawText(canvas,8,65,model.heraldApplied,theme::text,1,50);
+    drawText(canvas,8,82,model.candidateReceiptDetail,theme::muted,1,50);
+    drawText(canvas,8,104,model.heraldHistory,theme::text,1,50);
     button(canvas,heraldRead(0),"CANON",!model.candidateBusy);
     button(canvas,heraldRead(1),"APPLIED",!model.candidateBusy);
     button(canvas,heraldRead(2),"HISTORY",!model.candidateBusy);
