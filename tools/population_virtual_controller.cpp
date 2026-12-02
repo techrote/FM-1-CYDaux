@@ -1,5 +1,8 @@
 // Common controller exercised against actual emulated USB through the bridge.
 #include "fm1/population_session.hpp"
+#include "fm1/population_surface.hpp"
+#include "fm1/ui.hpp"
+#include <cstring>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -20,7 +23,7 @@ int main(int argc,char** argv) {
     uint32_t now=0;
     assert(bool(std::cin>>now));
     const auto profile=herald?CandidateProfile::Herald:CandidateProfile::Chimeravox;
-    auto request=[&](const MidiMessage& m,Reply expected) {
+    auto request=[&](const MidiMessage& m,Reply expected,ChimeravoxSurface* surface=nullptr) {
         assert(m.size && s.pending());
         std::cout<<"MIDI ";
         for(unsigned i=0;i<m.size;++i)
@@ -31,7 +34,8 @@ int main(int argc,char** argv) {
         assert(hex.size()>=30 && hex.size()%2==0 && hex.size()<=b.size()*2);
         for(unsigned i=0;i<hex.size()/2;++i)
             b[i]=uint8_t(16*nibble(hex[2*i])+nibble(hex[2*i+1]));
-        assert(s.receive(b.data(),hex.size()/2,now)==expected && !s.pending());
+        const auto reply=surface?surface->receive(b.data(),hex.size()/2,now):s.receive(b.data(),hex.size()/2,now);
+        assert(reply==expected && !s.pending());
         assert(s.receive(b.data(),hex.size()/2,now)==Reply::Invalid);
     };
     auto advance=[&](unsigned ms,unsigned& tail) {
@@ -44,34 +48,68 @@ int main(int argc,char** argv) {
     assert(s.begin(profile,42));
     request(s.discover(now),Reply::Identity);
     assert(s.ready() && s.source()==CompanionSource::EmulatedFirmware);
+    ChimeravoxSurface surface(s);
+    Ui ui(&ChimeravoxSurface::action,&surface);
+    auto tap=[&](int x,int y) {
+        surface.tick(now);
+        ui.touch(TouchPhase::Down,x,y,surface.model());
+        ui.touch(TouchPhase::Up,x,y,surface.model());
+    };
+    auto flushSurface=[&](Reply expected) {
+        auto m=surface.take(now); assert(m.size);
+        request(m,expected,&surface);
+    };
     if(herald) {
         request(s.herald(Event{1,3,2,3,3,65535,0},4,84,200,36,now),Reply::Admitted);
         assert(s.admission()==Admission::Queued);
         request(s.canonical(3,now),Reply::Observed);
         assert(s.canonicalKnown() && s.canonicalState().event.revision==65535);
     } else {
-        request(s.parameter(6,127,now),Reply::Admitted);
+        // Real common touchscreen hit testing, not direct parameter/text calls.
+        tap(289,42); // second control bank
+        tap(150,125); // pitch maximum, selector 6
+        flushSurface(Reply::Admitted);
         assert(s.admission()==Admission::Accepted);
+        tap(75,220); // TEXT page
+        tap(25,180); // phonetic mode
         const char phrase[]="AA1 IY2 UW1 OW2 AA1 IY2 UW1";
-        request(s.chunk(1,0,phrase,sizeof phrase-1,now),Reply::Admitted);
-        request(s.commit(1,sizeof phrase-1,now),Reply::Admitted);
-        assert(s.admission()==Admission::Queued);
+        const char* rows[]={"QWERTYUIOP","ASDFGHJKL","ZXCVBNM012"};
+        for(char c:std::string(phrase)) {
+            if(c==' ') { tap(100,180); continue; }
+            bool found=false;
+            for(int row=0;row<3;++row) if(const char* p=std::strchr(rows[row],c)) {
+                tap((row==1?20:5)+int(p-rows[row])*31+14,99+row*25);
+                found=true; break;
+            }
+            assert(found);
+        }
+        assert(surface.model().speechMode==1 && std::strcmp(surface.model().speechText,phrase)==0);
+        tap(289,180); // SEND
+        assert(surface.transferActive());
+        flushSurface(Reply::Admitted);
+        flushSurface(Reply::Admitted);
+        assert(!surface.transferActive() && s.admission()==Admission::Queued);
+        assert(!surface.take(now).size); // no mutation replay
+        tap(25,220); // PLAY
     }
     unsigned tail=0;
     assert(advance(160,tail)>256);
-    request(s.applied(0,now),Reply::Observed);
+    if(herald) request(s.applied(0,now),Reply::Observed);
+    else { tap(55,178); flushSurface(Reply::Observed); assert(std::string(surface.model().controls[2].display)=="84"); }
     assert(s.currentKnown() && s.current().controls[6]==84 &&
            s.current().owner==(herald?36:84) && s.current().origin==Origin::Current);
     request(s.applied(1,now),Reply::Observed);
     assert(s.historyKnown() && s.history().valid && s.history().hasEvent==herald &&
            s.history().origin==Origin::Current);
     if(herald) assert(s.history().event.revision==65535);
-    request(s.panic(now),Reply::Admitted);
+    if(herald) request(s.panic(now),Reply::Admitted);
+    else { tap(260,178); flushSurface(Reply::Admitted); }
     advance(150,tail); assert(tail==0);
     request(s.applied(0,now),Reply::Observed);
     assert(!s.current().active);
     advance(1650,tail); s.tick(now);
     assert(!s.ready() && !s.currentKnown() && !s.panic(now).size);
+    if(!herald) { surface.tick(now); tap(260,178); assert(!surface.take(now).size && !surface.model().companionReady); }
     assert(s.begin(profile,43));
     request(s.discover(now),Reply::Identity);
     assert(s.source()==CompanionSource::EmulatedFirmware);

@@ -315,7 +315,8 @@ void drawHeader(Canvas& canvas,const UiModel& model) {
   drawText(canvas,picker?122:137,39,picker?"LIST":">",theme::accent);
   drawPanel(canvas,kTrack,theme::panel);
   char text[32];
-  if(model.companionEnabled)std::snprintf(text,sizeof(text),"PRESET %02u >",static_cast<unsigned>(model.presetIndex+1));
+  if(model.candidateSpeech)std::snprintf(text,sizeof(text),"SPEECH");
+  else if(model.companionEnabled)std::snprintf(text,sizeof(text),"PRESET %02u >",static_cast<unsigned>(model.presetIndex+1));
   else std::snprintf(text,sizeof(text),"T%u  CH%02u >",static_cast<unsigned>(model.trackIndex+1),
                 static_cast<unsigned>(model.midiChannel));
   centerText(canvas,kTrack,text,theme::text);
@@ -352,11 +353,12 @@ void drawControls(Canvas& canvas,const UiModel& model) {
            originColor(control.origin));
   }
   const bool running=model.companionEnabled?model.sequence.running:model.playing;
-  button(canvas,kPlay,running?"STOP":(model.companionEnabled?"LOOP":"PLAY"),model.transportSupported,running,
+  if(model.candidateSpeech)button(canvas,kPlay,"READ",!model.candidateBusy);
+  else button(canvas,kPlay,running?"STOP":(model.companionEnabled?"LOOP":"PLAY"),model.transportSupported,running,
           model.companionEnabled||model.playingKnown?theme::accent:theme::amber);
   button(canvas,kNote,model.noteHeld?"HELD":"NOTE",model.notesSupported,model.noteHeld);
   button(canvas,kPanic,"PANIC",true,false,theme::danger);
-  drawText(canvas,10,198,model.companionEnabled?"DRAG TIMBRE / XY: TOUCH TO PLAY / SEQ: LOOP":
+  drawText(canvas,10,198,model.candidateSpeech?model.notice:model.companionEnabled?"DRAG TIMBRE / XY: TOUCH TO PLAY / SEQ: LOOP":
            "DRAG VALUES    HOLD NOTE TO AUDITION",theme::muted,1,50);
 }
 void drawSpeech(Canvas& canvas,const UiModel& model) {
@@ -384,12 +386,12 @@ void drawSpeech(Canvas& canvas,const UiModel& model) {
   button(canvas,kSpeechSpace,"SPACE");
   button(canvas,kSpeechBack,"DEL",model.speechLength>0);
   button(canvas,kSpeechClear,"CLR",model.speechLength>0);
-  button(canvas,kSpeechSend,"SEND",model.speechLength>0,false,theme::accent);
+  button(canvas,kSpeechSend,"SEND",model.speechLength>0&&(!model.candidateSpeech||!model.candidateBusy),false,theme::accent);
   char footer[52];
   std::snprintf(footer,sizeof footer,"%s / %u/%u / SEND USES CY1 APPLIED STATE",
       model.speechMode?"PHONETIC":"TEXT",static_cast<unsigned>(model.speechLength),
       static_cast<unsigned>(kUiSpeechTextMax));
-  drawText(canvas,10,198,footer,model.speechSupported?theme::muted:theme::line,1,50);
+  drawText(canvas,10,198,model.candidateSpeech?model.notice:footer,model.speechSupported?theme::muted:theme::line,1,50);
 }
 void drawMix(Canvas& canvas,const UiModel& model) {
   if(model.companionEnabled&&model.speechSupported){drawSpeech(canvas,model);return;}
@@ -747,7 +749,7 @@ void Ui::render(Canvas& target,const UiModel& model) const {
   fill(canvas,0,205,kScreenWidth,1,theme::line);
   if(model.companionEnabled){
     static constexpr const char* labels[6]={"PLAY","STATE","XY","SEQ","BANK","LINK"};
-    for(int i=0;i<6;++i){
+    for(int i=0;i<(model.candidateSpeech?2:6);++i){
       const bool active=extendedPages[i]==model.page;const Rect rect=extendedTabRect(i);
       if(active)fill(canvas,rect.x+8,rect.y,rect.w-16,2,theme::accent);
       const char* label=i==1&&model.speechSupported?"TEXT":labels[i];
@@ -848,7 +850,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
     captureXY(kFullPad);return;
   }
   if(model.companionEnabled){
-    for(int i=0;i<6;++i)
+    for(int i=0;i<(model.candidateSpeech?2:6);++i)
       if(captureButton(extendedTabRect(i),{ActionType::SetPage,static_cast<int16_t>(extendedPages[i])}))return;
   }else for(int i=0;i<4;++i)
       if(captureButton(tabRect(i),{ActionType::SetPage,static_cast<int16_t>(i)}))return;
@@ -856,7 +858,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
       UiAction{ActionType::SetPage,static_cast<int16_t>(Page::Profiles)}:
       UiAction{ActionType::NextProfile},model.profiles>1))return;
   if(model.companionEnabled){
-    if(captureButton(kTrack,{ActionType::SetPage,static_cast<int16_t>(Page::Presets)}))return;
+    if(!model.candidateSpeech&&captureButton(kTrack,{ActionType::SetPage,static_cast<int16_t>(Page::Presets)}))return;
   }else if(captureButton(kTrack,{ActionType::SelectTrack,
       static_cast<int16_t>(model.tracks?(model.trackIndex+1)%model.tracks:0)},model.tracks>1))return;
   if(captureButton(kBank,{ActionType::NextControlBank}))return;
@@ -866,7 +868,8 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
         capture_=controlRect(i);index_=i;gesture_=Gesture::Control;drag(x,y);return;
       }
     }
-    if(captureButton(kPlay,{ActionType::TogglePlay},model.transportSupported))return;
+    if(model.candidateSpeech){if(captureButton(kPlay,{ActionType::Refresh},!model.candidateBusy))return;}
+    else if(captureButton(kPlay,{ActionType::TogglePlay},model.transportSupported))return;
     if(captureButton(kPanic,{ActionType::Panic}))return;
     if(kNote.contains(x,y)&&model.notesSupported){gesture_=Gesture::Note;emit({ActionType::NoteOn});return;}
   }else if(model.page==Page::Mix){
@@ -881,7 +884,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
       if(captureButton(kSpeechSpace,{ActionType::SpeechKey,static_cast<int16_t>(' ')}))return;
       if(captureButton(kSpeechBack,{ActionType::SpeechBackspace},model.speechLength>0))return;
       if(captureButton(kSpeechClear,{ActionType::SpeechClear},model.speechLength>0))return;
-      captureButton(kSpeechSend,{ActionType::SpeechSubmit},model.speechLength>0);return;
+      captureButton(kSpeechSend,{ActionType::SpeechSubmit},model.speechLength>0&&(!model.candidateSpeech||!model.candidateBusy));return;
     }
     if(model.companionEnabled){
       if(captureButton(kXYPanic,{ActionType::Panic}))return;

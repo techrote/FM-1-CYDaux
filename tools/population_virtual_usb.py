@@ -213,7 +213,8 @@ def main():
         controller=d/"controller"
         subprocess.run(["g++","-std=c++17","-O2","-Wall","-Wextra","-Werror","-fsanitize=undefined",
                         "-fsanitize-undefined-trap-on-error","-I"+str(ROOT/"include"),
-                        str(ROOT/"src/companion.cpp"),str(ROOT/"tools/population_virtual_controller.cpp"),
+                        str(ROOT/"src/companion.cpp"),str(ROOT/"src/ui.cpp"),str(ROOT/"src/profiles.cpp"),
+                        str(ROOT/"tools/population_virtual_controller.cpp"),
                         "-o",str(controller)],check=True)
         # Same pinned Rust and local path crates used by PLATFORM; offline only.
         project=d/"usb"
@@ -232,6 +233,8 @@ def main():
         "Actual FM-1 emulated target PCM, not physical audio or a host synthesizer.\n"
         "Open chimeravox/advance-01.wav and semantic_herald/advance-01.wav for first speech.\n"
         "advance-02 = panic; advance-03 = expired session; advance-04 = new speech; advance-05 = final panic.\n"
+        "First Chimeravox speech is driven by shared native touch hit-testing (pitch, keyboard, send, read, panic).\n"
+        "Herald and reconnect remain scripted controller requests. No physical touch or live device UI claim.\n"
         "Each WAV is unmodified stereo target PCM at 44100 Hz. These are bounded excerpts, not complete phrases.\n"
         "See exchanges.json (per instrument) for exact PCM counts, hashes, and request/reply frames.\n"
         "No installation, flashing, subjective audition or independent acceptance is implied.\n")

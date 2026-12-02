@@ -1,0 +1,183 @@
+#pragma once
+#include "fm1/model.hpp"
+#include "fm1/population_session.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+namespace fm1::population {
+// Opt-in common Ui adapter. The owner of the transport establishes the
+// candidate lease and sends take() frames once; no default profile activation.
+// No allocation, blocking I/O, local synthesis, or automatic mutation retry.
+class ChimeravoxSurface {
+public:
+    explicit ChimeravoxSurface(CandidateSession& session): session_(session) {
+        model_.firmware="Chimeravox";
+        model_.subtitle="Candidate speech surface";
+        model_.candidateSpeech=true;
+        model_.companionEnabled=model_.speechSupported=true;
+        model_.transport=TransportKind::Wifi;
+        model_.profiles=1;
+        model_.xyEnabled=model_.notesSupported=false;
+        status("CONNECT MATCHING CANDIDATE");
+        sync();
+    }
+    const UiModel& model() const { return model_; }
+    static void action(void* context, UiAction a) {
+        static_cast<ChimeravoxSurface*>(context)->dispatch(a);
+    }
+    void tick(uint32_t now) {
+        now_=now;
+        session_.tick(now);
+        if (!session_.ready()) {
+            if (wasReady_) {
+                ++model_.interactionEpoch;
+                status("SESSION RETIRED; NO REPLAY");
+            }
+            clearTransfer(); out_={}; job_=Job::None; panic_=false;
+        } else if (!wasReady_) {
+            ++model_.interactionEpoch;
+            status("MATCHED; READ FOR APPLIED STATE");
+        }
+        wasReady_=session_.ready();
+        sync();
+    }
+    void transportLost() { session_.retire(); tick(now_); }
+    bool transferActive() const { return length_!=0; }
+    void dispatch(UiAction a) {
+        switch(a.type) {
+        case ActionType::SetPage:
+            if(a.a==int(Page::Play)||a.a==int(Page::Mix))
+                model_.page=static_cast<Page>(a.a);
+            break;
+        case ActionType::NextControlBank:
+            model_.controlBank^=1u; break;
+        case ActionType::SpeechToggleMode:
+            model_.speechMode^=1u; break;
+        case ActionType::SpeechKey:
+            if ((a.a==' ' || (a.a>='A'&&a.a<='Z') ||
+                 (model_.speechMode && a.a>='0'&&a.a<='2')) &&
+                 model_.speechLength<kUiSpeechTextMax) {
+                model_.speechText[model_.speechLength++]=static_cast<char>(a.a);
+                model_.speechText[model_.speechLength]=0;
+            }
+            break;
+        case ActionType::SpeechBackspace:
+            if(model_.speechLength) model_.speechText[--model_.speechLength]=0;
+            break;
+        case ActionType::SpeechClear:
+            model_.speechLength=0; model_.speechText[0]=0; break;
+        case ActionType::SpeechSubmit:
+            if(!idle() || !model_.speechLength) { status("NOT SENT: EMPTY OR BUSY"); break; }
+            length_=model_.speechLength; offset_=0; mode_=model_.speechMode;
+            std::memcpy(text_.data(),model_.speechText,length_);
+            status("TEXT STAGED; WAIT FOR ADMISSION");
+            break;
+        case ActionType::SetControl:
+            if(idle() && a.a>=0 && a.a<4 && a.b>=0 && a.b<=127) {
+                const auto selector=unsigned(model_.controlBank)*4u+unsigned(a.a);
+                if(selector<7) queue(session_.parameter(uint8_t(selector),uint8_t(a.b),now_),Job::Parameter);
+            }
+            break;
+        case ActionType::Refresh:
+            if(idle()) queue(session_.applied(0,now_),Job::Read);
+            break;
+        case ActionType::Panic:
+            if(session_.ready()) {
+                clearTransfer(); panic_=true;
+                status("PANIC REQUESTED");
+            } else status("NO LIVE SESSION");
+            break;
+        default: break; // No legacy MIDI, preset, sequencer or demo fallback.
+        }
+        sync();
+    }
+    MidiMessage take(uint32_t now) {
+        tick(now);
+        if (!session_.ready()) return {};
+        if (!out_.size && !session_.pending() && job_==Job::None) {
+            if (panic_) {
+                panic_=false; queue(session_.panic(now),Job::Panic);
+            } else if(length_) {
+                if(offset_<length_) {
+                    lastCount_=uint8_t(std::min<std::size_t>(kCompanionTextChunk,length_-offset_));
+                    queue(session_.chunk(mode_,offset_,text_.data()+offset_,lastCount_,now),Job::Chunk);
+                } else queue(session_.commit(mode_,length_,now),Job::Commit);
+                if(!out_.size) { clearTransfer(); status("TRANSFER REFUSED; NOT RETRIED"); }
+            }
+        }
+        const auto frame=out_; out_={};
+        if(frame.size) ++model_.transmitted;
+        sync();
+        return frame;
+    }
+    Reply receive(const uint8_t* data,std::size_t size,uint32_t now) {
+        const auto result=session_.receive(data,size,now);
+        if(result!=Reply::Invalid) {
+            ++model_.received;
+            const auto completed=job_; job_=Job::None;
+            if(result==Reply::Error) {
+                clearTransfer(); status("ENDPOINT REFUSED; NO RETRY");
+            } else if(result==Reply::Admitted) {
+                switch(completed) {
+                case Job::Chunk:
+                    if(length_) offset_=uint16_t(offset_+lastCount_);
+                    break;
+                case Job::Commit:
+                    clearTransfer(); status("QUEUED; AUDIO NOT YET OBSERVED"); break;
+                case Job::Panic: status("PANIC ACCEPTED; READ TO VERIFY"); break;
+                case Job::Parameter: status("ACCEPTED; READ FOR APPLIED STATE"); break;
+                default: break;
+                }
+            } else if(result==Reply::Observed) status("APPLIED STATE OBSERVED");
+            else if(result==Reply::NotReady) status("APPLIED STATE NOT READY");
+        }
+        tick(now);
+        return result;
+    }
+private:
+    enum class Job { None, Parameter, Read, Chunk, Commit, Panic };
+    CandidateSession& session_;
+    UiModel model_{};
+    MidiMessage out_{};
+    Job job_=Job::None;
+    std::array<char,kUiSpeechTextMax> text_{};
+    uint16_t length_=0,offset_=0;
+    uint8_t mode_=0,lastCount_=0;
+    uint32_t now_=0;
+    bool panic_=false,wasReady_=false;
+    void status(const char* s) { std::snprintf(model_.notice,sizeof model_.notice,"%s",s); }
+    void clearTransfer() { length_=offset_=0; lastCount_=0; }
+    bool idle() const {
+        return session_.ready() && !session_.pending() && job_==Job::None &&
+               !out_.size && !length_ && !panic_;
+    }
+    void queue(MidiMessage m,Job job) {
+        if(m.size) { out_=m; job_=job; }
+    }
+    void sync() {
+        model_.companionReady=session_.ready();
+        model_.connection=session_.ready()?ConnectionState::Connected:ConnectionState::Offline;
+        model_.candidateBusy=!idle();
+        static constexpr const char* labels[]={"Identity","Formant","Rate %","Breath","Effort","Roughness","Pitch"};
+        for(unsigned i=0;i<4;++i) {
+            const unsigned selector=unsigned(model_.controlBank)*4+i;
+            auto& c=model_.controls[i];
+            c=ControlView{selector<7?labels[selector]:"",-1,ValueOrigin::Unknown,selector<7&&idle()};
+            if(selector<7 && session_.currentKnown()) {
+                const unsigned value=session_.current().controls[selector];
+                // Knob geometry uses nearest normalized position; the text
+                // retains exact native readback, including 255.
+                unsigned best=0,delta=1000;
+                for(unsigned n=0;n<128;++n) {
+                    unsigned v=0; scalarValue(selector,n,v);
+                    const unsigned d=v>value?v-value:value-v;
+                    if(d<delta) { delta=d; best=n; }
+                }
+                c.value=int16_t(best); c.origin=ValueOrigin::Device;
+                std::snprintf(c.display,sizeof c.display,"%u",value);
+            }
+        }
+    }
+};
+} // namespace fm1::population
