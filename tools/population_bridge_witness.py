@@ -20,7 +20,7 @@ from bridge.midi_io import EndpointUnavailable  # noqa: E402
 from bridge.protocol import encode_frame  # noqa: E402
 
 PINS = {
-    "bridge/server.py": "6536e977d7d0156b9def749d9de0e8c3bbdb1bbe",
+    "bridge/server.py": "e859b1941afe24a2f870db76b790ab5cdc72ddc0",
     "bridge/midi_io.py": "a5d1c6427dc075c57649f6be19f7889a46e95565",
     "bridge/protocol.py": "5c12073880018b18b24484dc9b7f5a2c762c1fcc",
 }
