@@ -71,8 +71,41 @@ def exercise_simulator(simulator, usb, image, name, out, witness):
         require(not command("state")["ready"] and not command("take")["tx"], "stale replay")
         require(route.connect(72)["ready"], "fresh authenticated route refused")
         require(route.drain()["ready"], "fresh route drain failed")
+        lease_wait = route.lease_wait
+        require(lease_wait is not None and lease_wait["nonzero_samples"] == 0,
+                "retired lease wait was not silent")
+        require(route.advance(100)["nonzero_samples"] == 0, "unexpected fresh-session replay")
+        if name == "semantic_herald":
+            command("tap 40 220")
+            command("tap 200 48")  # different source, new explicit event
+            command("tap 80 180")
+        else:
+            command("tap 75 220")
+            command("tap 233 180")  # clear local phrase, not target mutation
+            for char in "IY2 UW1 OW2 AA1":
+                if char == " ":
+                    command("tap 100 180")
+                    continue
+                row = next(i for i, keys in enumerate(rows) if char in keys)
+                x = (20 if row == 1 else 5) + rows[row].index(char) * 31 + 14
+                command(f"tap {x} {99 + row * 25}")
+            command("tap 289 180")
+            command("tap 130 220")
+        flush(2)
+        if name != "semantic_herald":
+            flush(2)
+        fresh = route.advance(160)
+        require(fresh["nonzero_samples"] > 256, "no fresh-session actual PCM")
+        if name == "semantic_herald":
+            command("tap 280 220")
+        command("tap 260 145" if name == "semantic_herald" else "tap 155 178")
+        require("START SESSION" in flush(6)["history"], "no fresh-session history")
+        command("tap 240 180" if name == "semantic_herald" else "tap 260 178")
+        flush(2)
+        fresh_panic = route.advance(150)
+        require(fresh_panic["tail_nonzero_samples"] == 0, "fresh panic did not silence")
         route.retire()
         command("quit")
         require(route.client.p.wait(timeout=10) == 0, "simulator exit")
-        (out / "trace.json").write_text(json.dumps({"commands":route.trace,"speech":capture,"panic":panic},indent=2)+"\n")
+        (out / "trace.json").write_text(json.dumps({"commands":route.trace,"speech":capture,"panic":panic,"lease_wait":lease_wait,"fresh_speech":fresh,"fresh_panic":fresh_panic},indent=2)+"\n")
         print("POPULATION_SIMULATOR_PASS", name, flush=True)

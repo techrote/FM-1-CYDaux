@@ -14,6 +14,11 @@ import socket
 import population_virtual_usb as witness
 
 
+# Pinned PLATFORM #58 cyd_endpoint.h: lease 1500 ms. A TCP drop or
+# panic does not disconnect USB. Allow 10 ms of virtual clock margin.
+RECONNECT_GUARD_MS = 1510
+
+
 class SimulatorRoute:
     def __init__(self, simulator, usb, image, name, out):
         self.name = name
@@ -22,6 +27,8 @@ class SimulatorRoute:
         self.target = self.client = self.server = self.sock = self.stream = None
         self.clock = self.generation = self.capture_index = 0
         self.session = 0
+        self.retired_at = None
+        self.lease_wait = None
         self.trace = []
         self.out.mkdir(parents=True, exist_ok=False)
         try:
@@ -71,6 +78,13 @@ class SimulatorRoute:
     def connect(self, session):
         witness.require(self.sock is None and self.session < session < (1 << 28),
                         "fresh session required")
+        # Only on explicit reconnect, expire the old firmware lease without
+        # issuing MIDI or refreshing it. Record the real target PCM.
+        self.lease_wait = None
+        if self.retired_at is not None:
+            remaining = RECONNECT_GUARD_MS - (self.endpoint.now - self.retired_at)
+            if remaining > 0:
+                self.lease_wait = self.advance(remaining)
         self.generation += 1
         self.session = session
         try:
@@ -90,6 +104,8 @@ class SimulatorRoute:
             raise
 
     def retire(self):
+        if self.sock is None:
+            return
         # Drop the socket even if the simulator has already failed. Never retry
         # an ambiguous frame, never carry queued mutation across a generation.
         try:
@@ -106,6 +122,7 @@ class SimulatorRoute:
                 for _ in range(4):
                     self.server.step(.01)
                 witness.require(self.server.client is None, "old socket not retired")
+                self.retired_at = self.endpoint.now
 
     def flush(self, expected=None, allow_empty=False):
         witness.require(self.sock is not None, "not connected")
@@ -120,7 +137,7 @@ class SimulatorRoute:
             response = self.exchange({"type":"midi","data":list(bytes.fromhex(tx))}, "midi")["data"]
             self.sync()
             state = self.command(f"rx {self.generation} " + bytes(response).hex())
-            witness.require(not state["close"] and state["reply"] != 0, "invalid or retired reply")
+            witness.require(not state["close"] and state["reply"] != 0, "invalid or retired reply: " + repr(state))
             if expected is not None:
                 witness.require(state["reply"] == expected, "unexpected typed reply: " + repr(state))
             return state
@@ -186,7 +203,7 @@ def main():
             session = 71
             route.connect(session)
             print("Touch: tap/down/move/up X Y; advance MS; frame; state; drop; reconnect; quit")
-            print("Virtual time advances only on actual MIDI or advance; WAVs are target excerpts.")
+            print("Virtual time advances on MIDI, advance, or explicit reconnect lease expiry; WAVs are target excerpts.")
             while True:
                 try:
                     line = input("CYDaux> ").strip()
@@ -200,6 +217,8 @@ def main():
                 if line == "reconnect":
                     session += 1
                     print(route.connect(session))
+                    if route.lease_wait is not None:
+                        print({"lease_wait": route.lease_wait})
                     continue
                 if line == "frame":
                     print(route.command("frame " + str(route.out / "screen.ppm")))
