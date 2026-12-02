@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'tools/population_virtual*'
+      - 'tools/population_simulator_witness.py'
+      - 'simulator/main.cpp'
       - 'include/fm1/population_*.hpp'
       - 'include/fm1/companion.hpp'
       - 'src/companion.cpp'
@@ -43,7 +45,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          python tools/population_virtual_usb.py --artifact "$RUNNER_TEMP/population-target.zip" --emu "$RUNNER_TEMP/emu" --out evidence
+          cmake -S . -B "$RUNNER_TEMP/sim" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/sim" --target fm1-simulator -j 2
+          python tools/population_virtual_usb.py --artifact "$RUNNER_TEMP/population-target.zip" --emu "$RUNNER_TEMP/emu" --out evidence --simulator "$RUNNER_TEMP/sim/fm1-simulator"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

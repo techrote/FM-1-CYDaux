@@ -1,5 +1,6 @@
 #include "fm1/controller.hpp"
 #include "fm1/ui.hpp"
+#include "fm1/population_link.hpp"
 #include "virtual_instrument.hpp"
 #include "chrono_panel.hpp"
 #include "eco_panel.hpp"
@@ -406,8 +407,120 @@ class Simulator {
     std::cout<<"]}"<<std::endl;
   }
 };
+
+ // Explicit external-endpoint candidate mode. The supervising adapter owns
+ // authenticated TCP and must retire the generation on send failure or loss.
+ // No local audio, mock echo, registry activation or automatic mutation retry.
+ int populationStdio() {
+   using namespace fm1;
+   using namespace fm1::population;
+   CandidateLink link;
+   Ui ui(CandidateLink::action,&link);
+   Framebuffer frame;
+   uint32_t now=0,generation=0;
+   bool failed=false;
+   std::string line;
+   while(std::getline(std::cin,line)) {
+     std::istringstream in(line);
+     std::string command,extra;
+     in>>command;
+     if(command.empty())continue;
+     try {
+       MidiMessage tx{};
+       Reply reply=Reply::Invalid;
+       if(command=="quit") {
+         ui.cancelTouch();
+         link.transportLost(generation,now);
+         std::cout<<"{\"ok\":true,\"quit\":true}"<<std::endl;
+         break;
+       } else if(command=="begin") {
+         std::string profile;
+         uint32_t g=0,id=0;
+         if(!(in>>profile>>g>>id)||(in>>extra)||
+            (profile!="chimeravox"&&profile!="semantic_herald"))
+           throw std::runtime_error("begin needs profile generation session");
+         if(!link.begin(profile=="chimeravox"?CandidateProfile::Chimeravox:CandidateProfile::Herald,
+                        CompanionSource::EmulatedFirmware,g,id,now))
+           throw std::runtime_error("candidate begin refused");
+         ui.cancelTouch();
+         generation=g;
+       } else if(command=="tick") {
+         uint32_t elapsed=0;
+         if(!(in>>elapsed)||elapsed>60000||(in>>extra))
+           throw std::runtime_error("tick needs 0..60000 elapsed milliseconds");
+         now+=elapsed;link.tick(now);
+       } else if(command=="take") {
+         if(in>>extra)throw std::runtime_error("take accepts no arguments");
+         tx=link.take(now);
+       } else if(command=="rx") {
+         uint32_t g=0;
+         std::string hex;
+         if(!(in>>g>>hex)||(in>>extra)||hex.empty()||hex.size()%2||
+            hex.size()>2*kMaxMidiBytes)
+           throw std::runtime_error("rx needs generation and bounded hexadecimal frame");
+         MidiMessage m{};
+         auto nibble=[](char c)->int {
+           if(c>='0'&&c<='9')return c-'0';
+           if(c>='a'&&c<='f')return c-'a'+10;
+           if(c>='A'&&c<='F')return c-'A'+10;
+           return -1;
+         };
+         for(std::size_t i=0;i<hex.size();i+=2) {
+           const int hi=nibble(hex[i]),lo=nibble(hex[i+1]);
+           if(hi<0||lo<0)throw std::runtime_error("invalid hex");
+           m.data[m.size++]=uint8_t(16*hi+lo);
+         }
+         reply=link.receive(g,m.data.data(),m.size,now);
+       } else if(command=="lost"||command=="send-failed") {
+         uint32_t g=0;
+         if(!(in>>g)||(in>>extra))throw std::runtime_error("retirement needs generation");
+         if(g==generation)ui.cancelTouch();
+         if(command=="lost")link.transportLost(g,now);
+         else link.sendFailed(g,now);
+       } else if(command=="tap"||command=="down"||command=="move"||command=="up") {
+         int x=0,y=0;
+         if(!(in>>x>>y)||(in>>extra)||x<0||x>=320||y<0||y>=240)
+           throw std::runtime_error("touch outside 320x240");
+         if(command=="tap") {
+           ui.touch(TouchPhase::Down,x,y,link.model());
+           ui.touch(TouchPhase::Up,x,y,link.model());
+         } else ui.touch(command=="down"?TouchPhase::Down:command=="move"?TouchPhase::Move:TouchPhase::Up,x,y,link.model());
+       } else if(command=="cancel") {
+         ui.cancelTouch();
+       } else if(command=="frame") {
+         std::string path;
+         std::getline(in>>std::ws,path);
+         if(path.empty())throw std::runtime_error("frame requires PPM path");
+         ui.render(frame,link.model());frame.writePpm(path);
+       } else if(command!="state")throw std::runtime_error("unknown candidate command");
+       const auto& m=link.model();
+       static constexpr char hexDigits[]="0123456789abcdef";
+       std::string hex;
+       for(unsigned i=0;i<tx.size;++i) {
+         hex+=hexDigits[tx.data[i]>>4];hex+=hexDigits[tx.data[i]&15];
+       }
+       std::cout<<"{\"ok\":true,\"candidate\":true,\"generation\":"<<generation
+         <<",\"active\":"<<(link.active()?"true":"false")
+         <<",\"ready\":"<<(m.companionReady?"true":"false")
+         <<",\"close\":"<<(link.needsClose()?"true":"false")
+         <<",\"busy\":"<<(m.candidateBusy?"true":"false")
+         <<",\"revision\":"<<m.revision<<",\"reply\":"<<unsigned(reply)
+         <<",\"firmware\":"<<quoted(m.firmware)<<",\"notice\":"<<quoted(m.notice)
+         <<",\"audio\":"<<quoted(m.candidateHerald?m.heraldApplied:m.candidateAudio)
+         <<",\"history\":"<<quoted(m.candidateHerald?m.heraldHistory:m.candidateHistory)
+         <<",\"canonical\":"<<quoted(m.heraldCanonical)
+         <<",\"tx\":"<<quoted(hex.c_str())<<"}"<<std::endl;
+     } catch(const std::exception& e) {
+       failed=true;
+       std::cout<<"{\"ok\":false,\"error\":"<<quoted(e.what())<<"}"<<std::endl;
+     }
+   }
+   return failed?1:0;
+ }
+
 }
 int main(int argc,char** argv) {
+  if(argc==2&&std::string(argv[1])=="--population-stdio")return populationStdio();
   Simulator simulator;
   if(argc==3&&std::string(argv[1])=="--script") {
     std::ifstream script(argv[2]);if(!script){std::cerr<<"Cannot open simulator script\n";return 2;}
@@ -415,7 +528,7 @@ int main(int argc,char** argv) {
     return simulator.failed()?1:0;
   }
   if(argc!=1&&!(argc==2&&std::string(argv[1])=="--stdio")) {
-    std::cerr<<"Usage: fm1-simulator [--stdio | --script commands.txt]\n";return 2;
+    std::cerr<<"Usage: fm1-simulator [--stdio | --script commands.txt | --population-stdio]\n";return 2;
   }
   std::string line;while(std::getline(std::cin,line)&&simulator.command(line)){}
   return simulator.failed()?1:0;

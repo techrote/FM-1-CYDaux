@@ -200,6 +200,7 @@ def main():
     p.add_argument("--artifact",required=True,type=Path)
     p.add_argument("--emu",required=True,type=Path)
     p.add_argument("--out",required=True,type=Path)
+    p.add_argument("--simulator",type=Path,help="optional built native simulator candidate route")
     args=p.parse_args()
     emu=args.emu.resolve()
     require(subprocess.check_output(["git","-C",str(emu),"rev-parse","HEAD"],text=True).strip()==EMU_REV,
@@ -229,6 +230,9 @@ def main():
         usb=project/"target/release/cydaux-population-usb"
         for name,image in images.items():
             exercise(controller,usb,image,name,args.out)
+            if args.simulator:
+                from population_simulator_witness import exercise_simulator
+                exercise_simulator(args.simulator.resolve(),usb,image,name,args.out,sys.modules[__name__])
     (args.out/"START-HERE.txt").write_text(
         "Actual FM-1 emulated target PCM, not physical audio or a host synthesizer.\n"
         "Open chimeravox/advance-01.wav and semantic_herald/advance-01.wav for first speech.\n"
