@@ -222,11 +222,11 @@ void centerText(Canvas& canvas,Rect rect,const char* label,uint16_t color,
            rect.y+(rect.h-7*scale)/2,label,color,scale,maxChars);
 }
 void button(Canvas& canvas,Rect rect,const char* label,bool enabled=true,
-            bool active=false,uint16_t tint=theme::accent) {
+            bool active=false,uint16_t tint=theme::accent,std::size_t maxChars=12) {
   drawPanel(canvas,rect,active?theme::panelActive:theme::panel,active?tint:theme::line);
-  const int scale=rect.w>=60&&textWidth(label,2,12)<=rect.w-12?2:1;
+  const int scale=rect.w>=60&&textWidth(label,2,maxChars)<=rect.w-12?2:1;
   centerText(canvas,rect,label,enabled?(active?tint:theme::text):theme::muted,
-             scale,12);
+             scale,maxChars);
 }
 void valueText(Canvas& canvas,int x,int y,const ControlView& value,int scale=2) {
   char buffer[8];
@@ -391,7 +391,8 @@ void drawSpeech(Canvas& canvas,const UiModel& model) {
   for(int row=0;row<3;++row)for(int key=0;key<counts[row];++key){
     char label[2]={rows[row][key],0};
     const bool enabled=row<2||key<7||model.speechMode==1;
-    button(canvas,speechKeyRect(row,key),label,enabled);
+    // The label contains one glyph; bound both measurement and rendering to it.
+    button(canvas,speechKeyRect(row,key),label,enabled,false,theme::accent,1);
   }
   button(canvas,kSpeechMode,model.speechMode?"PHON":"TEXT",true,true,theme::blue);
   button(canvas,kSpeechSpace,"SPACE");
