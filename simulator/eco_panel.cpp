@@ -7,7 +7,8 @@ namespace {
 constexpr Rect arc{164,1,76,16};
 constexpr Rect xy{8,100,146,59}, sharing{164,112,148,20}, freeze{164,138,148,21};
 constexpr Rect presets[4]={{8,182,74,22},{85,182,74,22},{162,182,74,22},{239,182,73,22}};
-constexpr Rect play{8,209,95,24},stop{111,209,95,24},reset{214,209,98,24};
+constexpr Rect play{8,209,59,24},dry{70,209,57,24},stop{130,209,59,24},
+    rain{192,209,57,24},reset{252,209,60,24};
 void button(Canvas& c,Rect r,const char* text,bool active=false){
     drawPanel(c,r,active?theme::panelActive:theme::panel,active?theme::accent:theme::line);
     drawText(c,r.x+4,r.y+5,text,active?theme::accent:theme::text,1,12);
@@ -28,6 +29,8 @@ int EcoPanel::hit(int x,int y){
     if(play.contains(x,y))return 7;
     if(stop.contains(x,y))return 8;
     if(reset.contains(x,y))return 9;
+    if(dry.contains(x,y))return 11;
+    if(rain.contains(x,y))return 12;
     return -1;
 }
 EcoPanel::Change EcoPanel::touch(TouchPhase phase,int x,int y,EcoAdapter& a,bool lease){
@@ -50,6 +53,10 @@ EcoPanel::Change EcoPanel::touch(TouchPhase phase,int x,int y,EcoAdapter& a,bool
     if(phase!=TouchPhase::Up||target!=hit(x,y))return Change::None;
     if(target==10){
         if(!lease||!a.startArc())return Change::None;
+        return Change::Edit;
+    }
+    if(target==11||target==12){
+        a.intervene(target==11?EcoAdapter::Intervention::Drought:EcoAdapter::Intervention::Recovery);
         return Change::Edit;
     }
     if(target==2){a.controls(v.fertility,v.sharing,v.pressure,!v.frozen);return Change::Edit;}
@@ -106,6 +113,10 @@ void EcoPanel::render(Canvas& c,const EcoView& v)const{
     drawText(c,164,163,label,theme::text,1,24);
     const char* labels[]={"MUTUAL","SCARCE","BLOOM","FROZEN"};
     for(int i=0;i<4;++i)button(c,presets[i],labels[i],v.preset==i);
-    button(c,play,"START",v.running);button(c,stop,"STOP",!v.running);button(c,reset,"RESET");
+    button(c,play,"START",v.running);
+    button(c,dry,"DRY",v.fertility==0&&v.sharing==0&&v.pressure==255);
+    button(c,stop,"STOP",!v.running);
+    button(c,rain,"RAIN",v.fertility==255&&v.sharing==220&&v.pressure==0);
+    button(c,reset,"RESET");
 }
 }

@@ -29,6 +29,10 @@ bool EcoAdapter::controls(unsigned f,unsigned s,unsigned p,unsigned frozen){
 bool EcoAdapter::xy(unsigned f,unsigned p){
     return controls(f,state_.sharing,p,state_.ablation);
 }
+bool EcoAdapter::intervene(Intervention i){
+    const auto& target=i==Intervention::Drought?drought:recovery;
+    return controls(target[0],target[1],target[2],state_.ablation);
+}
 void EcoAdapter::start(){eco_mute(&state_,0);running_=true;}
 void EcoAdapter::stop(){cancelArc();running_=false;eco_mute(&state_,1);}
 bool EcoAdapter::startArc(){

@@ -1,4 +1,4 @@
-#include "eco_adapter.hpp"
+#include "eco_panel.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -116,6 +116,58 @@ int main(){
     score.start();assert(score.render(x.data(),4096)&&score.snapshot().fertility==19);
     assert(score.startArc());assert(score.controls(1,2,3,1)&&!score.snapshot().arcActive&&!score.startArc());
     assert(score.reset(1,0)&&score.snapshot().arcBlock==0);
+    // Shared-renderer manual interventions use the established control triples,
+    // preserving the model, transport and audio phase rather than resetting it.
+    fm1::EcoPanel panel;
+    using Phase=fm1::TouchPhase;using Change=fm1::EcoPanel::Change;
+    EcoAdapter live,oracle,contrast;
+    auto tap=[&](int x,int y,bool lease=true){
+        panel.touch(Phase::Down,x,y,live,lease);
+        return panel.touch(Phase::Up,x,y,live,lease);
+    };
+    assert(live.reset(42,0)&&oracle.reset(42,0)&&contrast.reset(42,0));
+    assert(tap(45,220,false)==Change::None&&!live.snapshot().running);
+    assert(tap(45,220)==Change::Flush);oracle.start();contrast.start();
+    for(unsigned i=0;i<12;++i){
+        assert(live.render(x.data(),4096)&&oracle.render(y.data(),4096)&&contrast.render(z.data(),4096));
+        assert(x==y&&x==z);
+    }
+    assert(live.startArc()&&oracle.startArc());
+    assert(live.render(x.data(),4096)&&oracle.render(y.data(),4096)&&x==y);
+    auto beforeMacro=live.snapshot();
+    assert(panel.touch(Phase::Down,95,220,live,true)==Change::None);
+    assert(panel.touch(Phase::Up,220,220,live,true)==Change::None);
+    assert(same(beforeMacro,live.snapshot()));
+    panel.touch(Phase::Down,95,220,live,true);panel.cancel();
+    assert(panel.touch(Phase::Up,95,220,live,true)==Change::None);
+    assert(same(beforeMacro,live.snapshot()));
+    assert(tap(95,220)==Change::Edit&&oracle.controls(0,0,255,0));
+    auto dryView=live.snapshot();
+    assert(same(dryView,oracle.snapshot())&&dryView.running&&!dryView.arcActive);
+    assert(dryView.ticks==beforeMacro.ticks&&dryView.resource==beforeMacro.resource);
+    assert(dryView.births==beforeMacro.births&&dryView.deaths==beforeMacro.deaths);
+    for(unsigned i=0;i<16;++i){
+        assert(live.render(x.data(),4096)&&oracle.render(y.data(),4096)&&x==y);
+        assert(same(live.snapshot(),oracle.snapshot()));
+    }
+    // Matched state: compare rain against continued drought, then compare rain
+    // sample-for-sample with direct controls on an independent copy of the state.
+    contrast=live;beforeMacro=live.snapshot();
+    assert(tap(220,220)==Change::Edit&&oracle.controls(255,220,0,0));
+    assert(same(live.snapshot(),oracle.snapshot())&&live.snapshot().ticks==beforeMacro.ticks);
+    bool macroDiff=false;
+    for(unsigned i=0;i<64;++i){
+        assert(live.render(x.data(),4096)&&oracle.render(y.data(),4096)&&contrast.render(z.data(),4096));
+        assert(x==y&&same(live.snapshot(),oracle.snapshot()));macroDiff|=x!=z;
+    }
+    assert(macroDiff);
+    assert(tap(180,145)==Change::Edit&&live.snapshot().frozen);
+    assert(tap(95,220)==Change::Edit&&live.snapshot().frozen);
+    assert(tap(155,220)==Change::Flush&&!live.snapshot().running);
+    assert(tap(220,220,false)==Change::Edit&&!live.snapshot().running&&live.snapshot().frozen);
+    assert(live.render(x.data(),4096)&&std::all_of(x.begin(),x.end(),[](auto n){return n==0;}));
+    assert(tap(280,220)==Change::Flush&&!live.snapshot().running&&!live.snapshot().frozen);
+    std::cout<<"Ecophon manual drought/recovery: touch capture, arc takeover, 80 exact PCM blocks, matched contrast, freeze and stopped silence PASS\n";
     std::cout<<"Ecophon Habitat Arc: 240 exact fixture blocks, split PCM, manual takeover and no replay PASS\n";
     std::cout<<"Ecophon actual core: partition, bounds, population, frozen contrast, intervention, invalid rollback and pause/resume PASS\n";
 }
