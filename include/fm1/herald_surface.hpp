@@ -28,7 +28,7 @@ public:
             if (wasReady_) {
                 ++model_.interactionEpoch; status("SESSION RETIRED; NO REPLAY");
             }
-            intent_=inflight_=Job::None; panic_=false; canonicalSeen_=false;
+            intent_=inflight_=Job::None; panic_=false; canonicalSeen_=false; readAll_=false;
         }
         if (ready && (!wasReady_ || sessionId_!=session_.sessionId())) {
             ++model_.interactionEpoch; status("MATCHED; DRAFT IS LOCAL");
@@ -78,13 +78,15 @@ public:
             } else status("NOT SENT: INVALID OR BUSY");
             break;
         case ActionType::Refresh:
-            if(idle() && a.a>=0 && a.a<=2) {
-                intent_=a.a==0?Job::Canonical:a.a==1?Job::Current:Job::History;
-                if(a.a==0) canonicalSeen_=false;
+            if(idle() && a.a>=0 && a.a<=3) {
+                readAll_=a.a==3;
+                intent_=(a.a==0 || readAll_)?Job::Canonical:a.a==1?Job::Current:Job::History;
+                if(intent_==Job::Canonical) canonicalSeen_=false;
+                if(readAll_) status("READ ALL: CANON / AUDIO / HISTORY");
             }
             break;
         case ActionType::Panic:
-            if(matched()) { intent_=Job::None; panic_=true; canonicalSeen_=false; status("PANIC REQUESTED"); }
+            if(matched()) { intent_=Job::None; panic_=true; canonicalSeen_=false; readAll_=false; status("PANIC REQUESTED"); }
             else status("NO LIVE SESSION");
             break;
         default: break;
@@ -109,7 +111,7 @@ public:
         case Job::None: break;
         }
         if(m.size) { inflight_=job; ++model_.transmitted; ++model_.revision; }
-        else if(job!=Job::None) status("REQUEST REFUSED; NO RETRY");
+        else if(job!=Job::None) { readAll_=false; status("REQUEST REFUSED; NO RETRY"); }
         sync(); return m;
     }
     Reply receive(const uint8_t* data,std::size_t size,uint32_t now) {
@@ -127,6 +129,13 @@ public:
                 if(job==Job::Canonical && !panic_) canonicalSeen_=true;
                 status(reply==Reply::Unseen?"CANONICAL SOURCE UNSEEN":"OBSERVATION RECEIVED");
             } else if(reply==Reply::NotReady) status("AUDIO OBSERVATION NOT READY");
+            // A bounded sequential read, not an atomic device snapshot. No retry.
+            if(readAll_) {
+                if(reply==Reply::Error || panic_) readAll_=false;
+                else if(job==Job::Canonical) intent_=Job::Current;
+                else if(job==Job::Current) intent_=Job::History;
+                else { readAll_=false; status("READ ALL DONE; CHECK OBSERVATIONS"); }
+            }
         }
         tick(now); return reply;
     }
@@ -137,7 +146,7 @@ private:
     Job intent_=Job::None,inflight_=Job::None;
     uint32_t now_=0,sessionId_=0;
     uint8_t querySource_=0;
-    bool panic_=false,wasReady_=false,canonicalSeen_=false;
+    bool panic_=false,wasReady_=false,canonicalSeen_=false,readAll_=false;
     Event event() const {
         const auto& f=model_.heraldFields;
         return {1,uint8_t(f[0]),uint8_t(f[1]),uint8_t(f[2]),uint8_t(f[3]),f[4],f[5]};
