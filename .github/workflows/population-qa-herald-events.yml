@@ -1,0 +1,108 @@
+name: Population Herald event independent source handoff
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/population-qa-herald-events.yml'
+permissions:
+  contents: read
+jobs:
+  source-handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: cabfbe369130582841595a0fbfb78a0f85e1724c
+            tree: 4316fbac2ed3b2f33328c2f6e82c315ddb515551
+            scope: herald-event-gestures
+          - source: 7549a421928b400e308f584dcfce184cc077e735
+            tree: 95b92f722f6ea0b40a2a203406d254f31b2bf866
+            scope: herald-linked-events
+          - source: 466a78552144bc82cdcca20fd95685866de598c0
+            tree: b2a951cef087692f25fb250cb9b17a223b933e3c
+            scope: herald-panic-canonical
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - name: Export exact source and verify every blob
+        env:
+          SOURCE: ${{ matrix.source }}
+          TREE: ${{ matrix.tree }}
+          SCOPE: ${{ matrix.scope }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          mkdir -p handoff/source
+          git archive HEAD LICENSE THIRD_PARTY.md licenses CMakeLists.txt platformio.ini partitions.csv include src bridge simulator tests third_party firmware tools/population_gesture_witness.py tools/population_virtual_usb.py tools/population_virtual_controller.cpp tools/population_radio_controller.cpp tools/population_virtual_usb.rs tools/population_simulator_witness.py tools/population_simulator_route.py docs/POPULATION-RADIO-BINDING.md | tar -xf - -C handoff/source
+          python - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          root = pathlib.Path("handoff/source")
+          source, tree, scope = (os.environ[k] for k in ("SOURCE", "TREE", "SCOPE"))
+          rows = []
+          for p in sorted(root.rglob("*")):
+              if p.is_symlink():
+                  raise RuntimeError("unexpected symlink: " + str(p))
+              if not p.is_file():
+                  continue
+              name = p.relative_to(root).as_posix()
+              data = p.read_bytes()
+              blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+              expected = subprocess.check_output(["git", "rev-parse", source + ":" + name], text=True).strip()
+              if blob != expected:
+                  raise RuntimeError("exported blob mismatch: " + name)
+              rows.append({"path": name, "git_blob": blob, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+          required = {"LICENSE", "THIRD_PARTY.md", "CMakeLists.txt", "platformio.ini", "firmware/main.cpp",
+                      "firmware/transport.cpp", "include/fm1/population_radio.hpp", "tools/population_radio_controller.cpp",
+                      "simulator/main.cpp", "tools/population_simulator_route.py", "tools/population_simulator_witness.py",
+                      "tools/population_virtual_usb.rs", "bridge/server.py", "src/ui.cpp"}
+          required.update({"tests/population_receipt_view_test.cpp", "tests/population_gesture_poll_test.cpp",
+                           "tools/population_gesture_witness.py"})
+          required.update({"tests/herald_voice_gesture_test.cpp", "tests/herald_event_gesture_test.cpp"})
+          if scope != "herald-event-gestures":
+              required.add("tests/herald_prepare_ids_test.cpp")
+          if not required <= {r["path"] for r in rows}:
+              raise RuntimeError("missing required source")
+          adapter = next(r for r in rows if r["path"] == "tools/population_virtual_usb.rs")
+          if adapter["git_blob"] != "35e6159655dc000d138a98e1537c919b94c6e81e":
+              raise RuntimeError("host adapter source differs from PLATFORM #98")
+          manifest = {"source_commit": source, "source_tree": tree, "batch": scope,
+                      "platform_target_commit": "52fc7865e43432b1d85ec7ad3fa63128dfa7dae2",
+                      "platform_target_artifact": 15556180172,
+                      "platform_target_archive_sha256": "0d14a439567d3a843f932f763acb190a63a086d3d2dfa9e38b50eca7229986f2",
+                      "platform_host_commit": "fca07f7b0d5f5ad37b7931dcae751be8efcdac87",
+                      "platform_host_artifact": 15565502064,
+                      "platform_host_archive_sha256": "1f06428a6834d4cf23ad2e844eececaa7a3b900be98a722f95ff39cc746c8fd8",
+                      "emulator_commit": "736aded65c8e2e9d652cf595fca248734483a877",
+                      "scope": "source-only QA input; no independent acceptance or physical deployment",
+                      "files": rows}
+          pathlib.Path("handoff/source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          pathlib.Path("handoff/SHA256SUMS").write_text("".join(r["sha256"] + "  source/" + r["path"] + "\n" for r in rows))
+          print("SOURCE_HANDOFF_VERIFIED", len(rows), source, tree)
+          PY
+          (cd handoff && sha256sum -c SHA256SUMS)
+          cat > handoff/START-HERE.txt <<'EOF'
+          Owner-internal source-only QA input. Preserve notices and original pins.
+          Verify SHA256SUMS and source-manifest.json. Build the native simulator
+          with CMake and reproduce the radio adapter with independent stimuli.
+          Use separately verified PLATFORM #58 target and #98 host artifacts
+          for actual emulated USB; no target or executable is bundled here.
+          Qualify #29, #30 and #31 separately with distinct stimuli.
+          #29: direct event gestures, invalid reference guard, explicit SEND.
+          #30: correlated canonical read, prepare next IDs without TX, linked events.
+          #31: delayed real canonical response after panic request, fresh read required,
+          then correct next revision and actual PCM. Preserve known #30 race distinction.
+          Compare actual canonical/started/applied receipts and fresh-session silence.
+          Distinguish panic tail silence from instantaneous panic timing. Do not reuse author stimuli as independent QA.
+          CandidateRadio lifecycle, applied receipt provenance, legacy defaults
+          and strip rendering are separate from physical Wi-Fi/USB qualification.
+          No flashing, release, merge or independent approval implied.
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: population-qa-${{ matrix.scope }}-${{ matrix.source }}
+          path: handoff/
+          if-no-files-found: error
