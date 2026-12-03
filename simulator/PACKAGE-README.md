@@ -70,7 +70,7 @@ to set lengths from 1 to 16. BPM, warp and variation controls and three scenes
 modify the actual local engine. STOP or Panic silences it. The clock bars and
 step/cycle values are native engine state, not FM-1 telemetry. Choose **Return
 to firmware profiles** to return to the common profile controls.
-This mode is desktop-only; it does not provide CY1 or hardware pattern editing.
+Open MACROS and tap ROT ALL -1 or ROT ALL +1 to circularly shift each lane's active steps by one position within its own length. The gestures preserve hit density, clock phase and playback; they do not select another scene or restart the engine. A completed tap is required. This mode is desktop-only; it does not provide CY1 or hardware pattern editing.
 
 ## What is generating the sound?
 
