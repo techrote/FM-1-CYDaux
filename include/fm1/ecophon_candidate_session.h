@@ -64,7 +64,7 @@ static inline int cyd_eco_link_next(CydEcoLink *s,CydEcoLinkFrame *out,uint32_t 
 static inline int cyd_eco_link_receive(CydEcoLink *s,uint32_t generation,uint32_t peer,
                                        const CydEcoLinkFrame *p,uint32_t now) {
     /* Allow the final unique sequence's reply; retire before any further send. */
-    if(s->edit.phase!=CYD_ECO_OFFLINE&&((uint32_t)(now-s->since)>=CYD_ECO_REPLY_MS||
+    if(s->edit.phase!=CYD_ECO_OFFLINE&&((s->waiting_op&&(uint32_t)(now-s->since)>=CYD_ECO_REPLY_MS)||
        (uint32_t)(now-s->last)>=CYD_ECO_IDLE_MS))cyd_eco_link_close(s);
     if(!p||!s->waiting_op||generation!=s->edit.edit.generation||peer!=s->edit.edit.peer||
        p->session!=s->session||p->sequence!=s->waiting_sequence||p->major!=1||p->minor!=0)return 0;
