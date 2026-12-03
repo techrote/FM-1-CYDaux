@@ -73,6 +73,8 @@ struct UiModel {
     char notice[72] = "Demo: no instrument needed";
     // Explicit opt-in speech candidate surface; legacy models default false.
     bool candidateSpeech=false, candidateBusy=false;
+    bool speechStoreArmed=false;
+    uint8_t speechMemoryMask=0;
     char candidateAudio[52]{}, candidateHistory[52]{}, candidateReceiptDetail[52]{};
     // Candidate Herald surface: local draft fields are never device readbacks.
     bool candidateHerald=false, heraldSubmitEnabled=false, heraldPrepareEnabled=false;
@@ -89,7 +91,7 @@ enum class ActionType : uint8_t {
     SequenceLengthDelta, SequenceTempoDelta,
     ToggleFullscreen, NextTheme, SelectPreset, PresetDelta,
     NoteDelta, VelocityDelta, ToggleXYGate, SelectProfile, ProfileMenuDelta,
-    SpeechKey, SpeechBackspace, SpeechClear, SpeechToggleMode, SpeechSubmit, HeraldPrepareNext
+    SpeechKey, SpeechBackspace, SpeechClear, SpeechToggleMode, SpeechSubmit, HeraldPrepareNext, SpeechMemory
 };
 struct UiAction { ActionType type; int16_t a = 0; int16_t b = 0; };
 } // namespace fm1

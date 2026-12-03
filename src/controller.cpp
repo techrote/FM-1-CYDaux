@@ -640,7 +640,8 @@ void Controller::dispatch(UiAction a) {
             }
             break;
         case ActionType::SpeechSubmit: if(model_.speechSupported)submitSpeech(); break;
-        case ActionType::HeraldPrepareNext: break; // Candidate surface only.
+        case ActionType::HeraldPrepareNext:
+        case ActionType::SpeechMemory: break; // Candidate surfaces only.
     }
     rebuild();
 }

@@ -35,19 +35,22 @@ public:
                 status("SESSION RETIRED; NO REPLAY");
             }
             clearTransfer(); clearGesture(); out_={}; job_=Job::None; panic_=false;
+            if(wasReady_ || sessionId_!=session_.sessionId()) model_.speechStoreArmed=false;
         }
         if (matched() && (!wasReady_ || sessionId_!=session_.sessionId())) {
             ++model_.interactionEpoch;
+            model_.speechStoreArmed=false;
             status("MATCHED; READ FOR APPLIED STATE");
         }
         if(wasReady_!=matched() || sessionId_!=session_.sessionId()) ++model_.revision;
         sessionId_=session_.sessionId(); wasReady_=matched();
         sync();
     }
-    void transportLost() { if(session_.profile()==CandidateProfile::Chimeravox) session_.retire(); tick(now_); }
+    void transportLost() { model_.speechStoreArmed=false; if(session_.profile()==CandidateProfile::Chimeravox) session_.retire(); tick(now_); }
     bool transferActive() const { return length_!=0; }
     void dispatch(UiAction a) {
         ++model_.revision;
+        if(a.type!=ActionType::SpeechMemory) model_.speechStoreArmed=false;
         switch(a.type) {
         case ActionType::SetPage:
             if(a.a==int(Page::Play)||a.a==int(Page::Mix)||a.a==int(Page::XY))
@@ -70,6 +73,27 @@ public:
             break;
         case ActionType::SpeechClear:
             model_.speechLength=0; model_.speechText[0]=0; break;
+        case ActionType::SpeechMemory:
+            if(model_.page!=Page::Mix) break;
+            if(a.a==-1) {
+                model_.speechStoreArmed=!model_.speechStoreArmed && model_.speechLength!=0;
+                status(model_.speechStoreArmed?"STORE DRAFT: CHOOSE A OR B":"STORE CANCELLED");
+            } else if(a.a>=0 && a.a<2) {
+                auto& slot=memory_[unsigned(a.a)];
+                if(model_.speechStoreArmed) {
+                    model_.speechStoreArmed=false;
+                    if(!model_.speechLength) break;
+                    slot.length=model_.speechLength; slot.mode=model_.speechMode;
+                    std::memcpy(slot.text.data(),model_.speechText,slot.length+1);
+                    model_.speechMemoryMask|=uint8_t(1u<<a.a);
+                    status("PHRASE STORED LOCALLY; NO TX");
+                } else if(slot.length) {
+                    model_.speechLength=slot.length; model_.speechMode=slot.mode;
+                    std::memcpy(model_.speechText,slot.text.data(),slot.length+1);
+                    status("PHRASE RECALLED; SEND EXPLICITLY");
+                }
+            }
+            break;
         case ActionType::SpeechSubmit:
             if(!idle() || !model_.speechLength) { status("NOT SENT: EMPTY OR BUSY"); break; }
             length_=model_.speechLength; offset_=0; mode_=model_.speechMode;
@@ -176,6 +200,8 @@ private:
     MidiMessage out_{};
     Job job_=Job::None;
     std::array<char,kUiSpeechTextMax> text_{};
+    struct Phrase { std::array<char,kUiSpeechTextMax+1> text{}; uint16_t length=0; uint8_t mode=0; };
+    std::array<Phrase,2> memory_{}; // Volatile local drafts, never queued or replayed.
     uint16_t length_=0,offset_=0;
     uint8_t mode_=0,lastCount_=0;
     uint32_t now_=0,sessionId_=0;

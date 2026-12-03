@@ -835,6 +835,13 @@ void Ui::render(Canvas& target,const UiModel& model) const {
       const char* label=i==2&&model.candidateSpeech?"AUDIO":i==1&&model.speechSupported?"TEXT":labels[i];
       centerText(canvas,rect,label,active?theme::accent:theme::muted,1);
     }
+    if(model.candidateSpeech&&model.page==Page::Mix){
+      button(canvas,extendedTabRect(3),model.speechStoreArmed?"CANCEL":"STORE",model.speechLength>0,model.speechStoreArmed);
+      for(int i=0;i<2;++i){
+        const bool occupied=(model.speechMemoryMask&(1u<<i))!=0;
+        button(canvas,extendedTabRect(i+4),i?(occupied?"B*":"B"):(occupied?"A*":"A"),model.speechStoreArmed||occupied);
+      }
+    }
   }else{
     static constexpr const char* labels[4]={"PLAY","MIX","XY","LINK"};
     for(int i=0;i<4;++i){
@@ -962,6 +969,11 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
     captureXY(kFullPad);return;
   }
   if(model.companionEnabled){
+    if(model.candidateSpeech&&model.page==Page::Mix){
+      if(captureButton(extendedTabRect(3),{ActionType::SpeechMemory,-1},model.speechLength>0))return;
+      for(int i=0;i<2;++i)
+        if(captureButton(extendedTabRect(i+4),{ActionType::SpeechMemory,int16_t(i)},model.speechStoreArmed||(model.speechMemoryMask&(1u<<i))))return;
+    }
     for(int i=0;i<(model.candidateSpeech?3:6);++i)
       if(captureButton(extendedTabRect(i),{ActionType::SetPage,static_cast<int16_t>(extendedPages[i])}))return;
   }else for(int i=0;i<4;++i)
