@@ -1,4 +1,5 @@
 #include "fm1/companion.hpp"
+#include "fm1/ecophon_candidate_wire.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -68,9 +69,20 @@ bool textValid(const char* s, std::size_t maximum, bool allowEmpty = false) {
     }
     return false;
 }
-bool operationValid(CompanionOp op, uint8_t size, bool typedCandidate) {
-    // Explicitly opted-in candidate frames; legacy callers still reject these.
-    if (typedCandidate) {
+bool operationValid(CompanionOp op, uint8_t size, CompanionFrameScope scope) {
+    if (scope == CompanionFrameScope::EcophonCandidate) {
+        switch (static_cast<uint8_t>(op)) {
+            case 1: case 9: return size == 1;
+            case 2: return size == 6;
+            case CYD_ECO_WIRE_SUBMIT: return size == 12;
+            case CYD_ECO_WIRE_POLL: case CYD_ECO_WIRE_ACK: return size == 5;
+            case CYD_ECO_WIRE_SUBMIT_REPLY: case CYD_ECO_WIRE_POLL_REPLY:
+            case CYD_ECO_WIRE_ACK_REPLY: return size == 6;
+            default: return false;
+        }
+    }
+    // Explicitly opted-in speech candidate frames; legacy callers still reject these.
+    if (scope == CompanionFrameScope::SpeechCandidate) {
         switch (static_cast<uint8_t>(op)) {
             case 12: return size == 16;
             case 13: case 14: case 16: return size == 1;
@@ -174,10 +186,16 @@ void formatCompanionParameter(const CompanionParameter& p, int normalized, char*
 }
 
 MidiMessage encodeCompanion(const CompanionPacket& packet, bool typedCandidate) {
+    return encodeCompanion(packet, typedCandidate ? CompanionFrameScope::SpeechCandidate : CompanionFrameScope::Legacy);
+}
+MidiMessage encodeCompanion(const CompanionPacket& packet, CompanionFrameScope scope) {
     MidiMessage message;
     if (!packet.session || packet.session > kCompanionSessionMask || packet.sequence > kCompanionSequenceMask ||
         packet.major > 127 || packet.minor > 127 || packet.size > kCompanionMaxPayload ||
-        !operationValid(packet.op, packet.size, typedCandidate) || !speechPayloadValid(packet)) return message;
+        !operationValid(packet.op, packet.size, scope) || !speechPayloadValid(packet)) return message;
+    if (scope == CompanionFrameScope::EcophonCandidate && packet.op != CompanionOp::Discover &&
+        packet.op != CompanionOp::Identity && packet.op != CompanionOp::Error &&
+        !cyd_eco_wire_valid(static_cast<uint8_t>(packet.op), packet.payload.data(), packet.size)) return message;
     for (std::size_t i = 0; i < packet.size; ++i) if (packet.payload[i] > 127) return message;
     auto& d = message.data;
     d[0] = 0xf0; d[1] = 0x7d; d[2] = 'C'; d[3] = 'Y';
@@ -190,6 +208,9 @@ MidiMessage encodeCompanion(const CompanionPacket& packet, bool typedCandidate) 
     return message;
 }
 bool decodeCompanion(const uint8_t* data, std::size_t size, CompanionPacket& output, bool typedCandidate) {
+    return decodeCompanion(data, size, output, typedCandidate ? CompanionFrameScope::SpeechCandidate : CompanionFrameScope::Legacy);
+}
+bool decodeCompanion(const uint8_t* data, std::size_t size, CompanionPacket& output, CompanionFrameScope scope) {
     if (!data || size < 15 || size > 15+kCompanionMaxPayload || data[0] != 0xf0 ||
         data[1] != 0x7d || data[2] != 'C' || data[3] != 'Y' || data[size-1] != 0xf7 ||
         size != std::size_t(15+data[13])) return false;
@@ -197,12 +218,15 @@ bool decodeCompanion(const uint8_t* data, std::size_t size, CompanionPacket& out
     CompanionPacket packet;
     packet.major = data[4]; packet.minor = data[5]; packet.op = static_cast<CompanionOp>(data[6]);
     packet.size = data[13];
-    if (!operationValid(packet.op, packet.size, typedCandidate)) return false;
+    if (!operationValid(packet.op, packet.size, scope)) return false;
     for (unsigned i = 0; i < 4; ++i) packet.session |= uint32_t(data[7+i]) << (i*7u);
     if (!packet.session) return false;
     packet.sequence = read14(data+11);
     std::copy_n(data+14, packet.size, packet.payload.begin());
     if (!speechPayloadValid(packet)) return false;
+    if (scope == CompanionFrameScope::EcophonCandidate && packet.op != CompanionOp::Discover &&
+        packet.op != CompanionOp::Identity && packet.op != CompanionOp::Error &&
+        !cyd_eco_wire_valid(static_cast<uint8_t>(packet.op), packet.payload.data(), packet.size)) return false;
     output = packet;
     return true;
 }
