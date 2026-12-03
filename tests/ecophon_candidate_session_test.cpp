@@ -1,6 +1,7 @@
 #include "fm1/ecophon_candidate_session.h"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 static CydEcoLinkFrame reply(CydEcoLinkFrame req,unsigned op,unsigned status){
     req.op=(uint8_t)op;req.size=6;req.payload[5]=(uint8_t)status;return req;
 }
@@ -39,5 +40,29 @@ int main(){
     assert(cyd_eco_link_next(&s,&a,2001)&&a.sequence==16383);cyd_eco_link_tick(&s,2002);assert(s.ready);
     b=reply(a,13,CYD_ECO_QUEUED);assert(cyd_eco_link_receive(&s,4,9,&b,2002));
     assert(!cyd_eco_link_next(&s,&a,2003)&&!s.ready);
-    printf("PASS identity/source/generation, immutable BUSY, queued/poll/terminal ACK, stale op/seq/ticket, timeout, idle, clock wrap, sequence exhaustion; adapter %zu bytes\n",sizeof s);
+    // A delayed duplicate ACK is not an outstanding response and must not
+    // shorten or refresh the idle lease. Check both sides of each deadline.
+    for(uint32_t start : {3000u, 0xffffff00u}) {
+        CydEcoLink idle{};admit(idle,1,9,80,start);
+        assert(cyd_eco_link_begin(&idle,255,220,0,1,start+1));
+        assert(cyd_eco_link_next(&idle,&a,start+1));
+        b=reply(a,13,CYD_ECO_APPLIED);assert(cyd_eco_link_receive(&idle,1,9,&b,start+2));
+        assert(cyd_eco_link_next(&idle,&a,start+3)&&a.op==16);
+        b=reply(a,17,1);assert(cyd_eco_link_receive(&idle,1,9,&b,start+4));
+        const uint32_t sent=start+3;
+        for(uint32_t elapsed : {749u,750u,751u,1199u}) {
+            cyd_eco_link_tick(&idle,sent+elapsed);
+            assert(!cyd_eco_link_receive(&idle,1,9,&b,sent+elapsed));
+            assert(idle.ready&&idle.edit.phase==CYD_ECO_IDLE&&idle.last==sent);
+        }
+        assert(!cyd_eco_link_receive(&idle,1,9,&b,sent+1200u));
+        assert(!idle.ready&&idle.edit.phase==CYD_ECO_OFFLINE);
+    }
+    // An actual outstanding reply still expires at 750 ms on receive.
+    CydEcoLink pending{};admit(pending,1,9,81,5000);
+    assert(cyd_eco_link_begin(&pending,0,0,255,1,5001));
+    assert(cyd_eco_link_next(&pending,&a,5001));b=reply(a,13,CYD_ECO_APPLIED);
+    assert(!cyd_eco_link_receive(&pending,1,9,&b,5751));
+    assert(!pending.ready&&pending.edit.phase==CYD_ECO_OFFLINE);
+    printf("PASS idle stale ACK boundaries and wrap, receive deadline;  identity/source/generation, immutable BUSY, queued/poll/terminal ACK, stale op/seq/ticket, timeout, idle, clock wrap, sequence exhaustion; adapter %zu bytes\n",sizeof s);
 }
