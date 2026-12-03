@@ -55,9 +55,13 @@ public:
                 model_.heraldFields[i]=uint16_t(std::max(lo[i],std::min(hi[i],int(model_.heraldFields[i])+int(a.b))));
             }
             break;
-        case ActionType::SetLevel: // Voice draft only; normalized touch, no wire mutation.
-            if(a.a>=6 && a.a<10 && a.b>=0 && a.b<=127 && intent_==Job::None)
-                model_.heraldFields[unsigned(a.a)]=uint16_t(heraldVoiceValue(unsigned(a.a)-6,unsigned(a.b)));
+        case ActionType::SetLevel: // Event and voice drafts; no wire mutation.
+            if(a.b>=0 && a.b<=127 && intent_==Job::None) {
+                if(a.a>=0 && a.a<4)
+                    model_.heraldFields[unsigned(a.a)]=uint16_t(heraldEventValue(unsigned(a.a),unsigned(a.b)));
+                else if(a.a>=6 && a.a<10)
+                    model_.heraldFields[unsigned(a.a)]=uint16_t(heraldVoiceValue(unsigned(a.a)-6,unsigned(a.b)));
+            }
             break;
         case ActionType::SpeechSubmit:
             if(idle() && valid(event())) {

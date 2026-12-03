@@ -22,6 +22,16 @@ inline bool scalarValue(unsigned selector, unsigned midi7, unsigned& native) {
              selector == 6 ? 36 + 48*midi7/127 : 2*midi7;
     return true;
 }
+// Herald event draft sliders use the validated Event domains. Like voice
+// sliders they only edit local fields until explicit submission.
+inline constexpr std::array<unsigned,4> heraldEventMax{{3,4,3,3}};
+inline unsigned heraldEventValue(unsigned index,unsigned normalized) {
+    return (normalized*heraldEventMax[index]+63u)/127u;
+}
+inline unsigned heraldEventPosition(unsigned index,unsigned value) {
+    const auto hi=heraldEventMax[index];
+    return ((value>hi?hi:value)*127u+hi/2u)/hi;
+}
 // Herald voice draft sliders use the same native ranges as encodeDefault.
 inline constexpr std::array<unsigned,4> heraldVoiceMin{{0,36,50,36}};
 inline constexpr std::array<unsigned,4> heraldVoiceMax{{4,84,200,84}};

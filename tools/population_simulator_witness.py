@@ -12,9 +12,15 @@ def exercise_simulator(simulator, usb, image, name, out, witness):
         route.connect(71)
         if name == "semantic_herald":
             # Sustained, previously qualified event and voice settings.
-            for _ in range(3): command("tap 280 48")
-            command("tap 280 110")
-            command("tap 280 141")
+            # Event-page direct gestures: max source/urgency/certainty,
+            # temporarily invalid CANCEL, then valid CONFLICT with no reference.
+            command("down 8 48"); command("up 165 48")
+            command("tap 165 79")  # CANCEL: needs a nonzero reference
+            command("tap 80 180")  # invalid draft must not transmit
+            require(not command("take")["tx"], "invalid event emitted MIDI")
+            command("down 165 79"); command("up 87 79")  # CONFLICT
+            command("tap 165 110"); command("tap 165 141")
+            require(not command("take")["tx"], "event draft emitted unsolicited MIDI")
             command("tap 120 220")
             for _ in range(7): command("tap 35 65")
             command("tap 200 220")
@@ -29,7 +35,7 @@ def exercise_simulator(simulator, usb, image, name, out, witness):
             flush(2)
             command("tap 280 220")
             command("tap 55 145")
-            require("REV65535" in flush(6)["canonical"], "missing canonical event")
+            require("CAN S3 K2 REV65535" in flush(6)["canonical"], "missing canonical event")
         else:
             command("tap 289 42")
             command("down 150 125")

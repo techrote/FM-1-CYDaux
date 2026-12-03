@@ -769,9 +769,10 @@ void drawHerald(Canvas& canvas,const UiModel& model) {
       else std::snprintf(value,sizeof value,"%u",unsigned(f[field]));
       drawText(canvas,8,38+row*31,labels[(page==0?0:4)+row],theme::muted);
       drawText(canvas,8,48+row*31,value,theme::text,1);
-      if(page==2) {
+      {
         const auto r=heraldVoice(row);
-        const int pos=int(population::heraldVoicePosition(unsigned(row),f[field]));
+        const int pos=int(page==0?population::heraldEventPosition(unsigned(row),f[field]):
+                          population::heraldVoicePosition(unsigned(row),f[field]));
         fill(canvas,r.x,r.y+23,r.w,3,theme::line);
         fill(canvas,r.x,r.y+23,1+pos*(r.w-1)/127,3,theme::blue);
       }
@@ -911,7 +912,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
     if(page==0||page==2){
       for(int row=0;row<4;++row){
         const int16_t field=int16_t((page==0?0:6)+row);
-        if(page==2 && heraldVoice(row).contains(x,y)) {
+        if(heraldVoice(row).contains(x,y)) {
           capture_=heraldVoice(row);index_=field;gesture_=Gesture::HeraldVoice;drag(x,y);return;
         }
         if(captureButton(heraldMinus(row),{ActionType::SetControl,field,-1}))return;
