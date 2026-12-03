@@ -63,6 +63,15 @@ public:
                     model_.heraldFields[unsigned(a.a)]=uint16_t(heraldVoiceValue(unsigned(a.a)-6,unsigned(a.b)));
             }
             break;
+        case ActionType::HeraldPrepareNext:
+            if(canPrepare()) {
+                auto& f=model_.heraldFields;
+                const auto revision=session_.canonicalKnown()?session_.canonicalState().event.revision:0u;
+                f[4]=uint16_t(revision+1u);
+                f[5]=needsReference()?uint16_t(revision):0;
+                status("IDS PREPARED; LOCAL DRAFT ONLY");
+            } else status("READ SOURCE; CHECK KIND / REVISION");
+            break;
         case ActionType::SpeechSubmit:
             if(idle() && valid(event())) {
                 intent_=Job::Event; canonicalSeen_=false; status("LOCAL EVENT; WAIT FOR ADMISSION");
@@ -134,6 +143,15 @@ private:
     }
     bool matched() const { return session_.profile()==CandidateProfile::Herald && session_.ready(); }
     bool idle() const { return matched() && !session_.pending() && intent_==Job::None && inflight_==Job::None && !panic_; }
+    bool needsReference() const {
+        const auto k=model_.heraldFields[1]; return k==1 || k==3 || k==4;
+    }
+    bool canPrepare() const {
+        if(!idle() || !canonicalSeen_ || querySource_!=model_.heraldFields[0]) return false;
+        if(!session_.canonicalKnown()) return !needsReference();
+        const auto& c=session_.canonicalState();
+        return c.event.revision!=65535u && (!needsReference() || c.active);
+    }
     void status(const char* s) { std::snprintf(model_.notice,sizeof model_.notice,"%s",s); }
     static const char* origin(Origin o) {
         switch(o) {case Origin::Standalone:return "LOCAL";case Origin::Current:return "SESSION";
@@ -145,6 +163,7 @@ private:
         model_.companionReady=matched();
         model_.connection=matched()?ConnectionState::Connected:ConnectionState::Offline;
         model_.candidateBusy=!idle(); model_.heraldSubmitEnabled=idle()&&valid(event());
+        model_.heraldPrepareEnabled=canPrepare();
         auto& c=model_.heraldCanonical; auto& a=model_.heraldApplied; auto& h=model_.heraldHistory;
         std::snprintf(c,sizeof c,"CANONICAL: READ SOURCE %u",unsigned(model_.heraldFields[0]));
         std::snprintf(a,sizeof a,"APPLIED: READ FOR AUDIO STATE");

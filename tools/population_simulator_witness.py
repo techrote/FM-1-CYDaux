@@ -118,3 +118,38 @@ def exercise_simulator(simulator, usb, image, name, out, witness):
         require(route.client.p.wait(timeout=10) == 0, "simulator exit")
         (out / "trace.json").write_text(json.dumps({"commands":route.trace,"speech":capture,"panic":panic,"lease_wait":lease_wait,"fresh_speech":fresh,"fresh_panic":fresh_panic},indent=2)+"\n")
         print("POPULATION_SIMULATOR_PASS", name, flush=True)
+
+    if name == "semantic_herald":
+        exercise_prepare_ids(simulator, usb, image, out.parent / "herald-prepare-ids", witness)
+
+
+def exercise_prepare_ids(simulator, usb, image, out, witness):
+    require = witness.require
+    with SimulatorRoute(simulator, usb, image, "semantic_herald", out) as r:
+        c, f = r.command, r.flush
+        r.connect(1701)
+        c("tap 280 220"); c("tap 55 145")
+        require("SOURCE 0 UNSEEN" in f(5)["canonical"], "expected unseen source")
+        c("tap 120 121"); require(not c("take")["tx"], "prepare emitted MIDI")
+        c("tap 80 180"); f(2); first = r.advance(240)
+        c("tap 55 145")
+        require("K2 REV1 REF0 ACTIVE" in f(6)["canonical"], "first canonical")
+        c("tap 260 145"); require("R1 F0" in f(6)["history"], "first started history")
+        c("tap 40 220"); c("tap 47 79"); c("tap 280 220")
+        c("tap 120 121"); require(not c("take")["tx"], "prepare emitted MIDI")
+        c("tap 120 220"); c("frame " + str((out / "prepared.ppm").resolve()))
+        c("tap 80 180"); f(2); second = r.advance(240)
+        c("tap 280 220"); c("tap 55 145")
+        require("K1 REV2 REF1 ACTIVE" in f(6)["canonical"], "referenced canonical")
+        c("tap 260 145"); require("R2 F1" in f(6)["history"], "referenced started history")
+        c("tap 240 180"); f(2); panic = r.advance(150)
+        require(first["nonzero_samples"] > 256 and second["nonzero_samples"] > 256,
+                "missing actual event PCM")
+        require(panic["tail_nonzero_samples"] == 0, "panic tail not silent")
+        r.retire(); require(not c("take")["tx"], "retired intent")
+        r.connect(1703); c("tap 280 220"); c("tap 120 121")
+        require(not c("take")["tx"], "fresh session replay")
+        require(r.advance(100)["nonzero_samples"] == 0, "fresh idle not silent")
+        (out / "summary.json").write_text(json.dumps({"conflict": first, "change": second,
+                                                     "panic": panic}, indent=2) + "\n")
+        print("HERALD_PREPARE_IDS_PASS", flush=True)
