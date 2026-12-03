@@ -110,5 +110,48 @@ int main(){
     assert(rotate.edit(0,5,31)&&rotate.edit(1,16,0)&&rotate.edit(2,1,1));
     assert(gesture(230,187,false)==Change::None);
     std::cout<<"Chronomorph all-lane rotation: 32 exact PCM blocks, "<<differing<<" differing samples vs unchanged; inverse, edge lengths, cancellation, stopped silence PASS\n";
+    // Individual lane rotation keeps the other two masks and every clock intact.
+    ChronoAdapter solo, soloDirect, soloControl;
+    ChronoPanel soloPanel;
+    auto soloTap=[&](int x,int y,bool lease=true){
+        soloPanel.touch(Phase::Down,x,y,solo,lease);
+        return soloPanel.touch(Phase::Up,x,y,solo,lease);
+    };
+    for(auto* engine:{&solo,&soloDirect,&soloControl}){
+        assert(engine->reset(42,0));
+        assert(engine->edit(0,5,0x13)&&engine->edit(1,16,0x8003)&&engine->edit(2,1,1));
+        engine->start();assert(engine->render(pcm.data(),pcm.size()));
+    }
+    const auto soloBefore=solo.snapshot();
+    assert(soloPanel.touch(Phase::Down,195,30,solo,true)==Change::None);
+    assert(soloPanel.touch(Phase::Up,195,68,solo,true)==Change::None);
+    soloPanel.touch(Phase::Down,195,30,solo,true);soloPanel.cancel();
+    assert(soloPanel.touch(Phase::Up,195,30,solo,true)==Change::None);
+    assert(solo.snapshot().lane[0].mask==0x13);
+    assert(soloTap(195,30)==Change::Edit&&solo.snapshot().lane[0].mask==7);
+    assert(soloTap(155,30)==Change::Edit&&solo.snapshot().lane[0].mask==0x13);
+    assert(soloTap(195,68)==Change::Edit&&solo.snapshot().lane[1].mask==7);
+    assert(soloTap(195,106)==Change::None); // one-step pattern
+    const auto soloAfter=solo.snapshot();
+    assert(soloAfter.playing&&soloAfter.bpm==soloBefore.bpm&&soloAfter.warp==soloBefore.warp&&soloAfter.variation==soloBefore.variation);
+    assert(soloAfter.lane[0].mask==soloBefore.lane[0].mask&&soloAfter.lane[2].mask==soloBefore.lane[2].mask);
+    for(unsigned i=0;i<CM_LANES;++i){
+        const auto& b=soloBefore.lane[i];const auto& f=soloAfter.lane[i];
+        assert(f.clock==b.clock&&f.ticks==b.ticks&&f.step==b.step&&f.cycle==b.cycle&&f.hits==b.hits&&f.length==b.length);
+    }
+    assert(soloDirect.edit(1,16,7));
+    unsigned soloDiffering=0;
+    for(unsigned block=0;block<32;++block){
+        assert(solo.render(pcm.data(),pcm.size())&&soloDirect.render(reference.data(),reference.size())&&soloControl.render(control.data(),control.size()));
+        assert(pcm==reference);
+        for(unsigned i=0;i<pcm.size();++i)soloDiffering+=pcm[i]!=control[i];
+    }
+    assert(soloDiffering>0);
+    assert(soloTap(155,220)==Change::Flush&&!solo.snapshot().playing);
+    assert(soloTap(155,68,false)==Change::Edit&&solo.snapshot().lane[1].mask==0x8003&&!solo.snapshot().playing);
+    assert(solo.render(pcm.data(),pcm.size())&&std::all_of(pcm.begin(),pcm.end(),[](auto v){return v==0;}));
+    assert(solo.edit(0,5,31)&&solo.edit(1,16,0));
+    assert(soloTap(195,30,false)==Change::None&&soloTap(155,68,false)==Change::None);
+    std::cout<<"Chronomorph individual lane rotation: 32 exact PCM blocks, "<<soloDiffering<<" differing samples vs unchanged; isolation, inverse, cancellation, no-op and stopped silence PASS\n";
     std::cout<<"Chronomorph normalized macro: "<<blocks<<" exact PCM/state blocks; captured touch, exact readback, pattern and release PASS\n";
 }
