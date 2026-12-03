@@ -13,6 +13,8 @@ constexpr Rect preset[3]={{8,182,95,22},{111,182,95,22},{214,182,98,22}};
 constexpr Rect adjust[6]={{8,157,35,21},{65,157,35,21},{111,157,35,21},
                           {168,157,35,21},{214,157,35,21},{277,157,35,21}};
 constexpr Rect cell(int lane,int step){return {8+19*step,40+38*lane,17,18};}
+constexpr Rect laneRotateBack(int lane){return {138,23+38*lane,36,15};}
+constexpr Rect laneRotateForward(int lane){return {178,23+38*lane,36,15};}
 constexpr Rect minusLength(int lane){return {220,23+38*lane,38,15};}
 constexpr Rect plusLength(int lane){return {270,23+38*lane,42,15};}
 void button(Canvas& c,Rect r,const char* label,bool active=false){
@@ -34,6 +36,8 @@ int ChronoPanel::hit(int x,int y,const ChronoView& v) const {
     for(int lane=0;lane<3;++lane){
         for(int step=0;step<v.lane[lane].length;++step)
             if(cell(lane,step).contains(x,y))return lane*16+step;
+        if(laneRotateBack(lane).contains(x,y))return 72+lane*2;
+        if(laneRotateForward(lane).contains(x,y))return 73+lane*2;
         if(minusLength(lane).contains(x,y))return 48+lane*2;
         if(plusLength(lane).contains(x,y))return 49+lane*2;
     }
@@ -74,6 +78,13 @@ ChronoPanel::Change ChronoPanel::touch(TouchPhase phase,int x,int y,ChronoAdapte
             patterns[i]={n,rotated};changed|=rotated!=m;
         }
         return changed&&a.scene(v.bpm,v.warp,v.variation,patterns)?Change::Edit:Change::None;
+    }
+    if(target>=72&&target<=77){
+        const unsigned lane=static_cast<unsigned>((target-72)/2);
+        const unsigned n=v.lane[lane].length,m=v.lane[lane].mask;
+        const unsigned rotated=target%2?((m<<1u)|(m>>(n-1u)))&((1u<<n)-1u)
+                                       :(m>>1u)|((m&1u)<<(n-1u));
+        return rotated!=m&&a.edit(lane,n,rotated)?Change::Edit:Change::None;
     }
     if(target<48){
         const unsigned lane=static_cast<unsigned>(target/16),step=static_cast<unsigned>(target%16);
@@ -125,6 +136,7 @@ void ChronoPanel::render(Canvas& c,const ChronoView& v) const {
         const auto& l=v.lane[lane];
         std::snprintf(label,sizeof label,"L%d LEN %u STEP %u C%u",lane+1,unsigned(l.length),unsigned(l.step)+1,unsigned(l.cycle)+1);
         drawText(c,8,24+38*lane,label,theme::text,1);
+        button(c,laneRotateBack(lane),"R-1");button(c,laneRotateForward(lane),"R+1");
         button(c,minusLength(lane),"-LEN");button(c,plusLength(lane),"+LEN");
         for(int step=0;step<16;++step){
             const auto r=cell(lane,step);
