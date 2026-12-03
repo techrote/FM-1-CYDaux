@@ -1,5 +1,6 @@
 #include "fm1/population_radio.hpp"
 #include <cassert>
+#include <cstring>
 using namespace fm1;
 using namespace fm1::population;
 static MidiMessage identity(const MidiMessage& q,uint8_t profile,uint8_t source) {
@@ -47,4 +48,36 @@ int main() {
     assert(!r.pump(6330,send)&&count==4); // reply timeout
     assert(r.lost(6,UINT32_MAX-10));
     assert(!r.canStart(1588)); assert(r.canStart(1589));
+    // Correlated discovery refusal survives the closing/offline generation.
+    // A fresh explicit connection clears it; mutation errors are not discovery failures.
+    const char* fallback="link closed";
+    for(const auto profile:{CandidateProfile::Chimeravox,CandidateProfile::Herald}) {
+        CandidateRadio refused;
+        assert(refused.start(profile,emu,10,100,0));
+        assert(refused.ready(10,false,1)); assert(refused.pump(1,send));
+        CompanionPacket packet; assert(decodeCompanion(sent.data.data(),sent.size,packet,true));
+        packet.op=CompanionOp::Error; packet.size=1; packet.payload[0]=3;
+        auto denial=encodeCompanion(packet,true);
+        assert(refused.receive(9,denial.data.data(),denial.size,2)==Reply::Invalid);
+        assert(refused.closeNotice(fallback)==fallback);
+        assert(refused.receive(10,denial.data.data(),denial.size,2)==Reply::Error);
+        assert(!refused.pump(2,send)&&!refused.model().companionReady);
+        assert(std::strstr(refused.closeNotice(fallback),"SESSION REFUSED (3)"));
+        refused.closing(11,3); assert(refused.lost(11,4));
+        assert(std::strstr(refused.closeNotice(fallback),"STANDALONE"));
+        assert(!refused.start(profile,emu,12,101,1603));
+        assert(std::strstr(refused.closeNotice(fallback),"SESSION REFUSED"));
+        assert(refused.start(profile,emu,12,101,1604));
+        assert(refused.closeNotice(fallback)==fallback);
+        assert(refused.ready(12,false,1605)); assert(refused.pump(1605,send));
+        auto accepted=identity(sent,uint8_t(profile),2);
+        assert(refused.receive(12,accepted.data.data(),accepted.size,1606)==Reply::Identity);
+        assert(refused.pump(2106,send));
+        assert(decodeCompanion(sent.data.data(),sent.size,packet,true));
+        packet.op=CompanionOp::Error; packet.size=1; packet.payload[0]=3;
+        denial=encodeCompanion(packet,true);
+        assert(refused.receive(12,denial.data.data(),denial.size,2107)==Reply::Error);
+        assert(!refused.pump(2107,send));
+        assert(refused.closeNotice(fallback)==fallback);
+    }
 }

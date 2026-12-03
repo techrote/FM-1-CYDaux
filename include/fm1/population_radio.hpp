@@ -7,6 +7,10 @@ class CandidateRadio {
 public:
     enum class Phase { Idle, Waiting, Active, Closing };
     Phase phase() const { return phase_; }
+    // Error 3 is a session refusal, not a unique capacity diagnosis.
+    const char* closeNotice(const char* fallback) const {
+        return discoveryRefused_ ? "SESSION REFUSED (3): RECONNECT OR USE STANDALONE" : fallback;
+    }
     bool canStart(uint32_t now) const {
         return phase_==Phase::Idle && (!guard_ || uint32_t(now-retiredAt_)>=1600u);
     }
@@ -17,7 +21,7 @@ public:
            (profile!=CandidateProfile::Chimeravox && profile!=CandidateProfile::Herald) ||
            (source!=CompanionSource::EmulatedFirmware && source!=CompanionSource::PhysicalDevice)) return false;
         profile_=profile; source_=source; generation_=generation; session_=session;
-        phase_=Phase::Waiting; return true;
+        discoveryRefused_=false; phase_=Phase::Waiting; return true;
     }
     bool ready(uint32_t generation, bool mock, uint32_t now) {
         if(generation!=generation_ || phase_!=Phase::Waiting) return false;
@@ -26,7 +30,10 @@ public:
     }
     Reply receive(uint32_t generation,const uint8_t* bytes,std::size_t size,uint32_t now) {
         if(phase_!=Phase::Active || generation!=generation_) return Reply::Invalid;
-        return link_.receive(generation,bytes,size,now);
+        const bool discovering=!link_.session().ready();
+        const auto result=link_.receive(generation,bytes,size,now);
+        if(discovering && result==Reply::Error && link_.session().error()==3) discoveryRefused_=true;
+        return result;
     }
     template<class Send> bool pump(uint32_t now,Send send) {
         if(phase_!=Phase::Active) return true;
@@ -51,6 +58,6 @@ private:
     CandidateProfile profile_=CandidateProfile::Chimeravox;
     CompanionSource source_=CompanionSource::Unknown;
     uint32_t generation_=0,session_=0,retiredAt_=0;
-    bool guard_=false;
+    bool guard_=false,discoveryRefused_=false;
 };
 } // namespace fm1::population

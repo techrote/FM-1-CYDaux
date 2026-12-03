@@ -399,7 +399,7 @@ void pollLinks() {
                     ui.cancelTouch(); candidateTouchBlocked=true; fingerDown=false;
                     drawnRevision=UINT32_MAX;
                     controller.setConnection(event.kind==LinkEventKind::Failed?ConnectionState::Failed:ConnectionState::Offline,
-                                             false,event.detail);
+                                             false,candidateRadio.closeNotice(event.detail));
                     if (pendingCalibration) { pendingCalibration=false; calibrateTouch(); }
                     break;
                 case LinkEventKind::Waiting:
@@ -497,7 +497,7 @@ void loop() {
     }
     if (candidateRadio.phase()==CandidatePhase::Active &&
         !candidateRadio.pump(millis(),[](const MidiMessage& frame){return radioLink.send(frame);}))
-        closeCandidate("Candidate retired; reconnect explicitly");
+        closeCandidate(candidateRadio.closeNotice("Candidate retired; reconnect explicitly"));
     if (candidateRadio.phase()==CandidatePhase::Idle && linkAvailable && controller.model().connection==ConnectionState::Connected) {
         // Keep one unsent message locally when the worker queue is full.
         // Transport delivery, not queue admission, is what changes PENDING to SENT.
