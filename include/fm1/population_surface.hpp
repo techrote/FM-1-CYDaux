@@ -34,7 +34,7 @@ public:
                 ++model_.interactionEpoch;
                 status("SESSION RETIRED; NO REPLAY");
             }
-            clearTransfer(); clearGesture(); out_={}; job_=Job::None; panic_=false;
+            clearTransfer(); clearGesture(); out_={}; job_=Job::None; panic_=false; readBoth_=false;
             if(wasReady_ || sessionId_!=session_.sessionId()) model_.speechStoreArmed=false;
         }
         if (matched() && (!wasReady_ || sessionId_!=session_.sessionId())) {
@@ -116,11 +116,16 @@ public:
             }
             break;
         case ActionType::Refresh:
-            if(idle() && a.a>=0 && a.a<=1) queue(session_.applied(uint8_t(a.a),now_),a.a?Job::History:Job::Read);
+            if(idle() && a.a>=0 && a.a<=2) {
+                const bool both=a.a==2;
+                queue(session_.applied(uint8_t(both?0:a.a),now_),a.a==1?Job::History:Job::Read);
+                readBoth_=both && out_.size;
+                if(readBoth_) status("READ BOTH: APPLIED / HISTORY");
+            }
             break;
         case ActionType::Panic:
             if(matched()) {
-                clearTransfer(); clearGesture(); panic_=true;
+                clearTransfer(); clearGesture(); readBoth_=false; panic_=true;
                 status("PANIC REQUESTED");
             } else status("NO LIVE SESSION");
             break;
@@ -134,6 +139,11 @@ public:
         if (!out_.size && !session_.pending() && job_==Job::None) {
             if (panic_) {
                 panic_=false; queue(session_.panic(now),Job::Panic);
+            } else if(readBoth_) {
+                // Finish one bounded observation pair before queued gestures.
+                readBoth_=false;
+                queue(session_.applied(1,now),Job::History);
+                if(!out_.size) status("HISTORY REFUSED; NO RETRY");
             } else if(gestureMask_) {
                 // Round-robin bounded selection prevents one moving knob from
                 // starving another. Sequence numbers are allocated only here.
@@ -168,7 +178,7 @@ public:
             ++model_.received; ++model_.revision;
             const auto completed=job_; job_=Job::None;
             if(result==Reply::Error) {
-                clearTransfer(); clearGesture(); status("ENDPOINT REFUSED; NO RETRY");
+                clearTransfer(); clearGesture(); readBoth_=false; status("ENDPOINT REFUSED; NO RETRY");
             } else if(result==Reply::Admitted) {
                 switch(completed) {
                 case Job::Chunk:
@@ -205,7 +215,7 @@ private:
     uint16_t length_=0,offset_=0;
     uint8_t mode_=0,lastCount_=0;
     uint32_t now_=0,sessionId_=0;
-    bool panic_=false,wasReady_=false;
+    bool panic_=false,wasReady_=false,readBoth_=false;
     std::array<uint8_t,7> gestureValues_{};
     uint8_t gestureMask_=0,nextGesture_=0,sentSelector_=0,sentValue_=0;
     void status(const char* s) { std::snprintf(model_.notice,sizeof model_.notice,"%s",s); }
@@ -213,7 +223,7 @@ private:
     bool matched() const { return session_.profile()==CandidateProfile::Chimeravox && session_.ready(); }
     bool idle() const {
         return matched() && !session_.pending() && job_==Job::None &&
-               !out_.size && !length_ && !panic_ && !gestureMask_;
+               !out_.size && !length_ && !panic_ && !gestureMask_ && !readBoth_;
     }
     void clearGesture() { gestureMask_=0; nextGesture_=0; }
     bool gestureAllowed(unsigned selector) const {
