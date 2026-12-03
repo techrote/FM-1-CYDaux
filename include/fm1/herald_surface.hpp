@@ -104,7 +104,8 @@ public:
             querySource_=uint8_t(f[0]); m=session_.canonical(querySource_,now); break;
         case Job::Current: m=session_.applied(0,now); break;
         case Job::History: m=session_.applied(1,now); break;
-        case Job::Panic: m=session_.panic(now); break;
+        case Job::Panic:
+            canonicalSeen_=false; m=session_.panic(now); break;
         case Job::None: break;
         }
         if(m.size) { inflight_=job; ++model_.transmitted; ++model_.revision; }
@@ -123,7 +124,7 @@ public:
                 else status(session_.admission()==Admission::Suppressed?
                     "SUPPRESSED; CANONICAL MAY ADVANCE":"QUEUED; AUDIO NOT YET OBSERVED");
             } else if(reply==Reply::Observed || reply==Reply::Unseen) {
-                if(job==Job::Canonical) canonicalSeen_=true;
+                if(job==Job::Canonical && !panic_) canonicalSeen_=true;
                 status(reply==Reply::Unseen?"CANONICAL SOURCE UNSEEN":"OBSERVATION RECEIVED");
             } else if(reply==Reply::NotReady) status("AUDIO OBSERVATION NOT READY");
         }
