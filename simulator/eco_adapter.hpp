@@ -31,6 +31,9 @@ public:
     bool controls(unsigned fertility,unsigned sharing,unsigned pressure,unsigned frozen);
     // XY only changes fertility and pressure; retain sharing and freeze.
     bool xy(unsigned fertility,unsigned pressure);
+    // Apply the existing Habitat Arc control targets without resetting ecology.
+    enum class Intervention { Drought, Recovery };
+    bool intervene(Intervention);
     // Native local performance score; no endpoint or wire fields.
     bool startArc();
     void cancelArc();
