@@ -750,7 +750,7 @@ constexpr Rect heraldMinus(int row) { return {174,36+row*31,58,27}; }
 constexpr Rect heraldPlus(int row) { return {248,36+row*31,64,27}; }
 constexpr Rect heraldDigit(int row,int digit) { return {8+digit*62,51+row*64,56,22}; }
 constexpr Rect heraldSend{8,170,148,24}, heraldPanic{164,170,148,24};
-constexpr Rect heraldPrepare{8,113,304,17};
+constexpr Rect heraldPrepare{8,113,190,17}, heraldReadAll{204,113,108,17};
 constexpr Rect heraldRead(int i) { return {8+i*104,131,96,29}; }
 constexpr int heraldPowers[5]={10000,1000,100,10,1};
 void drawHerald(Canvas& canvas,const UiModel& model) {
@@ -795,7 +795,8 @@ void drawHerald(Canvas& canvas,const UiModel& model) {
     drawText(canvas,8,65,model.heraldApplied,theme::text,1,50);
     drawText(canvas,8,82,model.candidateReceiptDetail,theme::muted,1,50);
     drawText(canvas,8,104,model.heraldHistory,theme::text,1,50);
-    button(canvas,heraldPrepare,"PREPARE NEXT IDS (DRAFT)",model.heraldPrepareEnabled);
+    button(canvas,heraldPrepare,"PREPARE IDS",model.heraldPrepareEnabled);
+    button(canvas,heraldReadAll,"READ ALL",!model.candidateBusy);
     button(canvas,heraldRead(0),"CANON",!model.candidateBusy);
     button(canvas,heraldRead(1),"APPLIED",!model.candidateBusy);
     button(canvas,heraldRead(2),"HISTORY",!model.candidateBusy);
@@ -929,6 +930,7 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
       }
     }else if(page==3){
       if(captureButton(heraldPrepare,{ActionType::HeraldPrepareNext},model.heraldPrepareEnabled))return;
+      if(captureButton(heraldReadAll,{ActionType::Refresh,3},!model.candidateBusy))return;
       for(int i=0;i<3;++i)if(captureButton(heraldRead(i),{ActionType::Refresh,int16_t(i)},!model.candidateBusy))return;
     }
     return;

@@ -142,7 +142,14 @@ def exercise_prepare_ids(simulator, usb, image, out, witness):
         c("tap 280 220"); c("tap 55 145")
         require("K1 REV2 REF1 ACTIVE" in f(6)["canonical"], "referenced canonical")
         c("tap 260 145"); require("R2 F1" in f(6)["history"], "referenced started history")
-        c("tap 240 180"); f(2); panic = r.advance(150)
+        c("tap 250 121")  # one-touch sequential observations; no automatic SEND
+        require("K1 REV2 REF1 ACTIVE" in f(6)["canonical"], "read-all canonical")
+        require("AUDIO SESSION" in f(6)["audio"], "read-all applied")
+        require("R2 F1" in f(6)["history"], "read-all history")
+        require(not c("take")["tx"], "read-all emitted extra request")
+        c("tap 250 121"); f(6)  # panic cancels remaining reads
+        c("tap 240 180"); f(2); require(not c("take")["tx"], "read-all survived panic")
+        panic = r.advance(150)
         require(first["nonzero_samples"] > 256 and second["nonzero_samples"] > 256,
                 "missing actual event PCM")
         require(panic["tail_nonzero_samples"] == 0, "panic tail not silent")
