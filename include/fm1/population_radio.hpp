@@ -14,6 +14,17 @@ public:
     bool canStart(uint32_t now) const {
         return phase_==Phase::Idle && (!guard_ || uint32_t(now-retiredAt_)>=1600u);
     }
+    // Seed once at boot. A pre-ready radio failure never issues a Discovery.
+    bool seedSessionSequence(uint32_t seed) {
+        if(generation_ || seeded_) return false;
+        lastReadySession_=seed&kCompanionSessionMask; seeded_=true; return true;
+    }
+    bool startNext(CandidateProfile profile, CompanionSource source, uint32_t generation,
+                   uint32_t now) {
+        if(!seeded_) return false;
+        const auto next=(lastReadySession_+1u)&kCompanionSessionMask;
+        return start(profile,source,generation,next?next:1u,now);
+    }
     bool start(CandidateProfile profile, CompanionSource source, uint32_t generation,
                uint32_t session, uint32_t now) {
         if(!canStart(now) || !generation || generation==generation_ || !session ||
@@ -26,6 +37,8 @@ public:
     bool ready(uint32_t generation, bool mock, uint32_t now) {
         if(generation!=generation_ || phase_!=Phase::Waiting) return false;
         if(mock || !link_.begin(profile_,source_,generation_,session_,now)) return false;
+        // Consume before any send is possible, even if later delivery is ambiguous.
+        lastReadySession_=session_;
         phase_=Phase::Active; return true;
     }
     Reply receive(uint32_t generation,const uint8_t* bytes,std::size_t size,uint32_t now) {
@@ -58,6 +71,7 @@ private:
     CandidateProfile profile_=CandidateProfile::Chimeravox;
     CompanionSource source_=CompanionSource::Unknown;
     uint32_t generation_=0,session_=0,retiredAt_=0;
-    bool guard_=false,discoveryRefused_=false;
+    uint32_t lastReadySession_=0;
+    bool guard_=false,discoveryRefused_=false,seeded_=false;
 };
 } // namespace fm1::population
