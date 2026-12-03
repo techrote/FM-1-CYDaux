@@ -835,6 +835,8 @@ void Ui::render(Canvas& target,const UiModel& model) const {
       const char* label=i==2&&model.candidateSpeech?"AUDIO":i==1&&model.speechSupported?"TEXT":labels[i];
       centerText(canvas,rect,label,active?theme::accent:theme::muted,1);
     }
+    if(model.candidateSpeech&&model.page==Page::XY)
+      button(canvas,extendedTabRect(3),"BOTH",!model.candidateBusy);
     if(model.candidateSpeech&&model.page==Page::Mix){
       button(canvas,extendedTabRect(3),model.speechStoreArmed?"CANCEL":"STORE",model.speechLength>0,model.speechStoreArmed);
       for(int i=0;i<2;++i){
@@ -969,6 +971,8 @@ void Ui::touch(TouchPhase phase,int x,int y,const UiModel& model){
     captureXY(kFullPad);return;
   }
   if(model.companionEnabled){
+    if(model.candidateSpeech&&model.page==Page::XY)
+      if(captureButton(extendedTabRect(3),{ActionType::Refresh,2},!model.candidateBusy))return;
     if(model.candidateSpeech&&model.page==Page::Mix){
       if(captureButton(extendedTabRect(3),{ActionType::SpeechMemory,-1},model.speechLength>0))return;
       for(int i=0;i<2;++i)
