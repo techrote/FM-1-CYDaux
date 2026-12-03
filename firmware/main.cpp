@@ -35,7 +35,6 @@ TransportService radioLink;
 CandidateRadio candidateRadio;
 // Setup choice is deliberately volatile; normal firmware boots in legacy Demo.
 uint8_t candidateChoice=0; // 0 legacy, 1/2 emulated, 3/4 physical source declaration
-uint32_t candidateSessionSeed=0;
 bool candidateTouchBlocked=false;
 LinkConfig config;
 TouchCalibration calibration;
@@ -357,11 +356,9 @@ void handlePlatformAction(UiAction action) {
             }
             const auto profile=(candidateChoice==1||candidateChoice==3)?CandidateProfile::Chimeravox:CandidateProfile::Herald;
             const auto source=candidateChoice<=2?CompanionSource::EmulatedFirmware:CompanionSource::PhysicalDevice;
-            candidateSessionSeed=(candidateSessionSeed+1)&kCompanionSessionMask;
-            if (!candidateSessionSeed) candidateSessionSeed=1;
             std::snprintf(config.profile,sizeof(config.profile),"sloop"); // neutral existing bridge metadata
             generation=radioLink.connect(TransportKind::Wifi,config);
-            if (!candidateRadio.start(profile,source,generation,candidateSessionSeed,millis())) {
+            if (!candidateRadio.startNext(profile,source,generation,millis())) {
                 generation=radioLink.disconnect();
                 controller.setConnection(ConnectionState::Failed,false,"Candidate admission refused; reconnect explicitly");
                 return;
@@ -464,7 +461,7 @@ void pollTouch() {
 void setup() {
     Serial.begin(115200);
     controller.setSessionSeed(esp_random());
-    candidateSessionSeed=esp_random()&kCompanionSessionMask;
+    candidateRadio.seedSessionSequence(esp_random());
     pinMode(0,INPUT_PULLUP);
     for (const int pin:{FM1_RGB_RED,FM1_RGB_GREEN,FM1_RGB_BLUE}) { pinMode(pin,OUTPUT); digitalWrite(pin,HIGH); }
     pinMode(TFT_BL,OUTPUT); digitalWrite(TFT_BL,LOW);
