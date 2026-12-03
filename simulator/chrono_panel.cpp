@@ -6,6 +6,7 @@ namespace fm1 {
 namespace {
 constexpr Rect play{8,209,95,24}, stop{111,209,95,24}, reset{214,209,98,24};
 constexpr Rect macroPage{154,2,66,18};
+constexpr Rect rotateBack{8,180,148,16}, rotateForward{164,180,148,16};
 constexpr Rect slider(int knob){return {8,40+54*knob,304,30};}
 constexpr const char* knobLabels[]={"TEMPO BPM","WARP %","VARIATION %"};
 constexpr Rect preset[3]={{8,182,95,22},{111,182,95,22},{214,182,98,22}};
@@ -23,6 +24,8 @@ int ChronoPanel::hit(int x,int y,const ChronoView& v) const {
     if(macroPage.contains(x,y))return 66;
     if(macros_){
         for(int i=0;i<3;++i)if(slider(i).contains(x,y))return 67+i;
+        if(rotateBack.contains(x,y))return 70;
+        if(rotateForward.contains(x,y))return 71;
         if(play.contains(x,y))return 63;
         if(stop.contains(x,y))return 64;
         if(reset.contains(x,y))return 65;
@@ -50,8 +53,8 @@ ChronoPanel::Change ChronoPanel::slide(int x,ChronoAdapter& a){
 ChronoPanel::Change ChronoPanel::touch(TouchPhase phase,int x,int y,ChronoAdapter& a,bool lease){
     const auto v=a.snapshot();
     if(phase==TouchPhase::Cancel){cancel();return Change::None;}
-    if(phase==TouchPhase::Down){captured_=hit(x,y,v);return captured_>=67?slide(x,a):Change::None;}
-    if(captured_>=67&&(phase==TouchPhase::Move||phase==TouchPhase::Up)){
+    if(phase==TouchPhase::Down){captured_=hit(x,y,v);return captured_>=67&&captured_<=69?slide(x,a):Change::None;}
+    if(captured_>=67&&captured_<=69&&(phase==TouchPhase::Move||phase==TouchPhase::Up)){
         const auto changed=slide(x,a);
         if(phase==TouchPhase::Up)cancel();
         return changed;
@@ -60,6 +63,18 @@ ChronoPanel::Change ChronoPanel::touch(TouchPhase phase,int x,int y,ChronoAdapte
     const int target=captured_;cancel();
     if(target<0||target!=hit(x,y,v))return Change::None;
     if(target==66){macros_=!macros_;return Change::Edit;}
+    if(target==70||target==71){
+        std::array<ChronoPattern,CM_LANES> patterns{};
+        bool changed=false;
+        for(unsigned i=0;i<CM_LANES;++i){
+            const auto& lane=v.lane[i];
+            const unsigned n=lane.length, m=lane.mask;
+            const unsigned rotated=target==71?((m<<1u)|(m>>(n-1u)))&((1u<<n)-1u)
+                                             :(m>>1u)|((m&1u)<<(n-1u));
+            patterns[i]={n,rotated};changed|=rotated!=m;
+        }
+        return changed&&a.scene(v.bpm,v.warp,v.variation,patterns)?Change::Edit:Change::None;
+    }
     if(target<48){
         const unsigned lane=static_cast<unsigned>(target/16),step=static_cast<unsigned>(target%16);
         return a.edit(lane,v.lane[lane].length,v.lane[lane].mask^(1u<<step))?Change::Edit:Change::None;
@@ -101,6 +116,7 @@ void ChronoPanel::render(Canvas& c,const ChronoView& v) const {
             const int cursor=r.x+2+int(unsigned(r.w-5)*code/127u);
             c.fillRect(cursor,r.y+2,2,r.h-4,theme::accent);
         }
+        button(c,rotateBack,"ROT ALL -1");button(c,rotateForward,"ROT ALL +1");
         drawText(c,8,198,"LOCAL CORE / 7-BIT REQUEST",theme::muted,1);
         button(c,play,"START",v.playing);button(c,stop,"STOP",!v.playing);button(c,reset,"RESET");
         return;
