@@ -91,6 +91,12 @@ struct CompanionSnapshot {
     uint8_t outputPeak = 0; // Actual PCM peak since previous snapshot, independently scaled 0..127.
     uint16_t revision = 0;
 };
+// Explicit candidate scope is selected by the reviewed peer binding, never by
+// operation number or untrusted payload. The bool overload retains its
+// existing speech-only meaning for all callers.
+enum class CompanionFrameScope : uint8_t { Legacy, SpeechCandidate, EcophonCandidate };
+MidiMessage encodeCompanion(const CompanionPacket&, CompanionFrameScope);
+bool decodeCompanion(const uint8_t*, std::size_t, CompanionPacket&, CompanionFrameScope);
 MidiMessage encodeCompanion(const CompanionPacket&, bool typedCandidate = false);
 bool decodeCompanion(const uint8_t*, std::size_t, CompanionPacket&, bool typedCandidate = false);
 MidiMessage companionDiscover(CompanionInstrument, uint32_t session, uint16_t sequence = 0);
