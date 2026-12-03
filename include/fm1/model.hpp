@@ -75,7 +75,7 @@ struct UiModel {
     bool candidateSpeech=false, candidateBusy=false;
     char candidateAudio[52]{}, candidateHistory[52]{}, candidateReceiptDetail[52]{};
     // Candidate Herald surface: local draft fields are never device readbacks.
-    bool candidateHerald=false, heraldSubmitEnabled=false;
+    bool candidateHerald=false, heraldSubmitEnabled=false, heraldPrepareEnabled=false;
     std::array<uint16_t,10> heraldFields{};
     char heraldCanonical[52]{}, heraldApplied[52]{}, heraldHistory[52]{};
 };
@@ -89,7 +89,7 @@ enum class ActionType : uint8_t {
     SequenceLengthDelta, SequenceTempoDelta,
     ToggleFullscreen, NextTheme, SelectPreset, PresetDelta,
     NoteDelta, VelocityDelta, ToggleXYGate, SelectProfile, ProfileMenuDelta,
-    SpeechKey, SpeechBackspace, SpeechClear, SpeechToggleMode, SpeechSubmit
+    SpeechKey, SpeechBackspace, SpeechClear, SpeechToggleMode, SpeechSubmit, HeraldPrepareNext
 };
 struct UiAction { ActionType type; int16_t a = 0; int16_t b = 0; };
 } // namespace fm1
