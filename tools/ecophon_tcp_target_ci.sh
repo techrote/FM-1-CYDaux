@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Focused companion integration; pinned PLATFORM #154 build recipe.
 set -euo pipefail
+MODE="${1:-ci}"
+case "$MODE" in ci|--interactive) ;; *) echo "usage: $0 [--interactive]" >&2; exit 2;; esac
 export LC_ALL=C
 CYD_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET=14e0b11c6cf91576aee0640a085910a0aa69e903
@@ -62,6 +64,7 @@ test -z "$("$TC/llvm-nm" -u "$TMP/ecophon.elf")"
 python3 "$PLATFORM/elf_xip.py" "$TMP/ecophon.elf" "$TMP/ecophon.xip.bin" | tee "$RES/xip.json"
 mkdir -p "$TMP/harness/src"
 cp "$CYD_ROOT/tools/ecophon_tcp_target.rs" "$TMP/harness/src/main.rs"
+cp "$CYD_ROOT/tools/ecophon_tcp_interactive.rs" "$TMP/harness/src/interactive.rs"
 cat > "$TMP/harness/build.rs" <<'BUILD'
 fn main() {
     println!("cargo:rustc-link-search=native={}",std::env::var("ECO_PAIR_LIB").unwrap());
@@ -82,5 +85,13 @@ fm1-core = { path = "$TMP/emu/crates/fm1-core" }
 opt-level = 3
 MANIFEST
 cargo build --release --offline --manifest-path "$TMP/harness/Cargo.toml"
-timeout 600 "$TMP/harness/target/release/ecophon-cyd-usb" "$TMP/ecophon.xip.bin" "$RES" | tee "$RES/paired-virtual-usb.txt"
+BIN="$TMP/harness/target/release/ecophon-cyd-usb"
+if [[ "$MODE" == "--interactive" ]]; then
+    "$BIN" "$TMP/ecophon.xip.bin" "$RES/owner-takes" --interactive
+else
+    timeout 600 "$BIN" "$TMP/ecophon.xip.bin" "$RES" | tee "$RES/paired-virtual-usb.txt"
+    printf '%s\n' play dry connect rain 'capture 100' status dry 'capture 100' 'capture 1000' 'capture 300' status rain connect rain 'capture 100' home 'capture 100' quit |
+        timeout 600 "$BIN" "$TMP/ecophon.xip.bin" "$RES/console" --interactive | tee "$RES/console.txt"
+    python3 "$CYD_ROOT/tools/ecophon_tcp_console_check.py" "$RES"
+fi
 # Deliberately no ELF/XIP or emulator binary in results.

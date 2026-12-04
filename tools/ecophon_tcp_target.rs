@@ -4,6 +4,7 @@
 use fm1_soc::machine::{Machine, Options};
 use fm1_soc::periph::{Action,key_id};
 use std::{fs,io::{Write,BufRead,BufReader},path::Path,process::{Child,ChildStdin,ChildStdout,Command,Stdio}};
+mod interactive;
 struct Relay { child:Child, input:ChildStdin, output:BufReader<ChildStdout> }
 impl Relay {
     fn new()->Self {
@@ -109,12 +110,15 @@ fn transact(m:&mut Machine,relay:&mut Relay,g:u32,x:i32,ticket:u32,busy:&mut usi
     ack.expect("terminal ACK")
 }
 fn main(){
-    let args:Vec<String>=std::env::args().collect();assert_eq!(args.len(),3);
+    let args:Vec<String>=std::env::args().collect();
+    assert!(args.len()==3 || (args.len()==4 && args[3]=="--interactive"));
     let out=Path::new(&args[2]);
     let opts=Options{strict:false,jit:true,lcd_timed:true,..Options::default()};
     let mut m=Machine::from_image(fs::read(&args[1]).unwrap(),0x02000120,&opts);
     m.soc.usb_plug();m.soc.usb.audio_record(44100);advance(&mut m,1200);
-    assert!(m.soc.usb.product().is_some());press(&mut m,"PLAY");
+    assert!(m.soc.usb.product().is_some());
+    if args.len()==4 { interactive::run(&mut m,out); return; }
+    press(&mut m,"PLAY");
     pcm(&mut m,100,true,&out.join("lead-in.s16le"));
     let mut busy=0;let mut prior=None;
     let mut relay=Relay::new();relay.control("OPEN",now(&m),"OPEN");
