@@ -14,6 +14,12 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 RES="$CYD_ROOT/ecophon-tcp-results"
 mkdir -p "$RES"
+# CI-only component checks exercise synthetic console/PCM fixtures, not target evidence.
+if [[ "$MODE" == "ci" ]]; then
+    timeout 60 python3 "$CYD_ROOT/tools/test_retirement_check.py" 2>&1 | tee "$RES/retirement-verifier-component.txt"
+    timeout 60 python3 "$CYD_ROOT/tools/test_studio_retirement.py" 2>&1 | tee "$RES/studio-retirement-component.txt"
+    timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_gui_retirement.py" 2>&1 | tee "$RES/gui-retirement-component.txt"
+fi
 checkout() {
     git init -q "$2"
     git -C "$2" remote add origin "$1"
@@ -94,6 +100,8 @@ else
     printf '%s\n' play dry connect rain 'capture 100' status dry 'capture 100' 'capture 1000' 'capture 300' status rain connect rain 'capture 100' home 'capture 100' quit |
         timeout 600 "$BIN" "$TMP/ecophon.xip.bin" "$RES/console" --interactive | tee "$RES/console.txt"
     python3 "$CYD_ROOT/tools/ecophon_tcp_console_check.py" "$RES"
+    # Actual virtual cable retirement witness; isolated output directory per execution.
+    timeout 660 python3 "$CYD_ROOT/tools/ecophon_tcp_retirement_check.py" "$BIN" "$TMP/ecophon.xip.bin" "$RES" 2>&1 | tee "$RES/retirement-actual.txt"
     timeout 600 xvfb-run -a python3 "$CYD_ROOT/tools/ecophon_tcp_gui.py" --smoke "$BIN" "$TMP/ecophon.xip.bin" --output "$RES/gui-takes" | tee "$RES/gui.txt"
     python3 "$CYD_ROOT/tools/ecophon_tcp_studio_check.py" 2>&1 | tee "$RES/studio-component.txt"
     timeout 600 python3 "$CYD_ROOT/tools/ecophon_tcp_studio_browser.py" "$BIN" "$TMP/ecophon.xip.bin" "$RES/studio-browser" | tee "$RES/studio-browser.txt"
