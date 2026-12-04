@@ -23,6 +23,34 @@ COMPANION_PROFILES = frozenset(("zaaggenz-native", "xenoresonator-native", "grim
 PROFILES = LEGACY_PROFILES | COMPANION_PROFILES
 CY1_PREFIX = (0xF0, 0x7D, 0x43, 0x59, 1, 0)
 CY1_SIZES = {1: 1, 2: 6, 3: 0, 4: 23, 5: 2, 6: 1, 7: 2, 8: 0, 9: 1}
+# Explicit evaluator-only scope; no CLI or default profile registration.
+ECOPHON_CANDIDATE = 8
+ECOPHON_RECONNECT_SECONDS = 1.6
+
+
+def _eco_ticket(payload: tuple[int, ...]) -> bool:
+    return len(payload) >= 5 and payload[4] <= 15 and any(payload[:5])
+
+
+def _cy1_session(message: tuple[int, ...]) -> int:
+    return sum(message[7 + i] << (7 * i) for i in range(4))
+
+
+def valid_ecophon_reply(message: tuple[int, ...], session: int) -> bool:
+    """Only route matching-session replies; the C++ link owns final correlation."""
+    if (not session or len(message) < 15 or message[:6] != CY1_PREFIX
+            or len(message) != 15 + message[13] or message[-1] != 0xF7
+            or any(not 0 <= v <= 127 for v in message[1:-1])
+            or _cy1_session(message) != session):
+        return False
+    op, payload = message[6], message[14:-1]
+    if op == 2:
+        return payload == (8, 1, 0, 0, 8, 2)
+    if op == 9:
+        return len(payload) == 1 and 1 <= payload[0] <= 7
+    if op in (13, 15, 17) and len(payload) == 6 and _eco_ticket(payload):
+        return payload[5] == 1 if op == 17 else 1 <= payload[5] <= 7
+    return False
 
 
 def valid_cy1_envelope(message: tuple[int, ...], candidate: int = 0) -> bool:
@@ -33,6 +61,16 @@ def valid_cy1_envelope(message: tuple[int, ...], candidate: int = 0) -> bool:
     op, size = message[6], message[13]
     # Explicit server-side evaluator opt-in, not a production registration.
     # Only controller-to-endpoint operations supported by the pinned candidate.
+    if candidate == ECOPHON_CANDIDATE:
+        payload = message[14:-1]
+        if op == 1:
+            return payload == (ECOPHON_CANDIDATE,)
+        if op == 5:
+            return (size == 12 and _eco_ticket(payload) and payload[5] <= 1
+                    and all(payload[i] <= 1 for i in (7, 9, 11)))
+        if op in (14, 16):
+            return size == 5 and _eco_ticket(payload)
+        return False
     if candidate in (6, 7):
         if op == 1:
             return size == 1 and message[14] == candidate
@@ -44,7 +82,7 @@ def valid_cy1_envelope(message: tuple[int, ...], candidate: int = 0) -> bool:
                     (op == 8 and size == 0))
         if op not in (5, 8, 10, 11):
             return False
-    elif op == 1 and size == 1 and message[14] in (6, 7):
+    elif op == 1 and size == 1 and message[14] in (6, 7, ECOPHON_CANDIDATE):
         return False
     # Mirror the already implemented CY1 speech codec, not a new wire format.
     if op == 10:
@@ -77,6 +115,7 @@ class Session:
     companion_sequence: int = 0
     companion_notes: bool = False
     population_candidate: int = 0
+    retired_ecophon_session: int = 0
 
     @property
     def companion_epoch(self) -> bool:
@@ -114,6 +153,10 @@ class Session:
         else:
             # Duplicate mutations cannot have been accepted by the endpoint.
             # Do not allow an equal-sequence Panic to cancel Note release duty.
+            return
+        # Ecophon owns no notes, panic or speech upload. Retirement is a
+        # lease/drain operation, never a synthesized musical message.
+        if self.population_candidate == ECOPHON_CANDIDATE:
             return
         if (message[6] == 7 and message[13] == 2 and message[15] > 0
                 or message[6] in (10, 11, 12)):
@@ -165,6 +208,8 @@ class Session:
                 if not isinstance(data, list):
                     raise ValueError("MIDI data must be an array")
                 message = validate_midi_bytes(data)
+                if self.population_candidate == ECOPHON_CANDIDATE and message[:6] != CY1_PREFIX:
+                    raise ValueError("Ecophon candidate accepts only scoped CY1 requests")
                 # Actual CY1 firmware can consume a forward sequence even if
                 # it refuses an unknown operation or wrong payload size.
                 # Reject these locally before forwarding so release tracking
@@ -180,8 +225,17 @@ class Session:
                     if not session or (self.companion_session
                                        and session != self.companion_session):
                         raise ValueError("CY1 session differs; reconnect required")
+                    if (self.population_candidate == ECOPHON_CANDIDATE
+                            and session == self.retired_ecophon_session):
+                        raise ValueError("Retired Ecophon session; allocate a fresh identity")
                     if not self.companion_session and message[6] != 1:
                         raise ValueError("CY1 discovery required on this connection")
+                # A failed first Discover may already have reached the target.
+                # Reserve its identity before the potentially ambiguous send
+                # so the next authenticated lifetime cannot reuse it.
+                if self.population_candidate == ECOPHON_CANDIDATE and not self.companion_session:
+                    self.companion_session = session
+                    self.companion_sequence = message[11] | message[12] << 7
                 self.endpoint.send(message)
                 self._observe_companion(message)
                 # A CC-only editor session must not silence somebody else's
@@ -191,12 +245,19 @@ class Session:
                 # No acknowledgement: successful send does not prove readback.
                 return []
             raise ValueError("Unknown command")
-        except (ValueError, TypeError, EndpointUnavailable) as error:
+        except EndpointUnavailable as error:
+            # Even an ambiguous send with a backend still marked ready must
+            # retire this candidate TCP lifetime; do not process its next frame.
+            if self.population_candidate == ECOPHON_CANDIDATE:
+                self.closing = True
+            return [{"type": "error", "message": str(error)[:300]}]
+        except (ValueError, TypeError) as error:
             return [{"type": "error", "message": str(error)[:300]}]
 
     def release(self) -> None:
         """Release only channels used by this session, without storing retries."""
-        if self.companion_session and self.companion_notes:
+        if (self.population_candidate != ECOPHON_CANDIDATE
+                and self.companion_session and self.companion_notes):
             sequence = (self.companion_sequence + 1) & 0x3FFF or 1
             panic = (0xF0, 0x7D, 0x43, 0x59, 1, 0, 8,
                      *(self.companion_session >> (7 * i) & 127 for i in range(4)),
@@ -248,9 +309,13 @@ class BridgeServer:
             raise ValueError("Native companion profiles require an actual negotiated endpoint; mock unsupported")
         if not token or len(token) > 128:
             raise ValueError("Token must contain 1..128 characters")
-        if population_candidate not in (0, 6, 7) or (population_candidate and mode != "midi"):
-            raise ValueError("Population candidate requires explicit actual MIDI mode and ID 6 or 7")
+        if population_candidate not in (0, 6, 7, ECOPHON_CANDIDATE) or (population_candidate and mode != "midi"):
+            raise ValueError("Population candidate requires explicit MIDI mode and supported ID")
+        if population_candidate == ECOPHON_CANDIDATE and profile != "sloop":
+            raise ValueError("Ecophon evaluator route requires default metadata")
         self.population_candidate = population_candidate
+        self._ecophon_reconnect_at = 0.0
+        self._ecophon_retired_session = 0
         self.endpoint = endpoint
         self.token = token
         self.mode = mode
@@ -277,6 +342,10 @@ class BridgeServer:
             return
         # No performance bytes are carried into another connection.
         client.outgoing.clear()
+        if self.population_candidate == ECOPHON_CANDIDATE and client.session.authenticated:
+            self._ecophon_reconnect_at = self.clock() + ECOPHON_RECONNECT_SECONDS
+            if client.session.companion_session:
+                self._ecophon_retired_session = client.session.companion_session
         client.session.release()
         try:
             client.socket.close()
@@ -312,9 +381,17 @@ class BridgeServer:
                 pass
             connection.close()
             return
+        if self.population_candidate == ECOPHON_CANDIDATE and now < self._ecophon_reconnect_at:
+            try:
+                connection.send(encode_frame({"type": "error", "message": "Ecophon endpoint retirement in progress"}))
+            except OSError:
+                pass
+            connection.close()
+            return
         self.client = Client(connection, Session(
             self.endpoint, self.token, self.mode, self.profile, self.name,
             population_candidate=self.population_candidate,
+            retired_ecophon_session=self._ecophon_retired_session,
         ), now)
 
     def _read(self, now: float) -> None:
@@ -390,6 +467,9 @@ class BridgeServer:
                     self._queue({"type": "status", "ready": current_state[0], "reason": current_state[1][:300]})
         for message in self.endpoint.receive():
             if self.client and self.client.session.authenticated and not self.client.session.closing:
+                if (self.population_candidate == ECOPHON_CANDIDATE
+                        and not valid_ecophon_reply(message, self.client.session.companion_session)):
+                    continue
                 self._queue({"type": "midi", "data": list(message)})
         client = self.client
         if client and now - client.last_frame >= CLIENT_TIMEOUT:
