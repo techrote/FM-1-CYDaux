@@ -88,7 +88,11 @@ class Backend:
             self.connected = False
             self.receipt = ''
         elif RECEIPT.fullmatch(line):
-            self.receipt = line
+            if self.gate.receipt is not None:
+                self.receipt = line
+            else:
+                self.receipt = ''
+                self.notice = 'Uncorrelated receipt; disconnect and reconnect explicitly'
         elif line.startswith('STATUS ') and self.pending:
             self.connected = line.startswith('STATUS ready=true')
             if not self.connected:

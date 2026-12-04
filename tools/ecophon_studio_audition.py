@@ -61,7 +61,9 @@ class AuditionGate:
             if (not receipt or receipt[:3] != (gesture, generation, ticket)
                     or set(b.files) != before
                     or not self._correlated(edit, generation, ticket, receipt[3])):
-                self.generation = None
+                self.generation, self.receipt = None, None
+                b.receipt = ''
+                b.notice = 'Audition edit outcome uncorrelated; disconnect and reconnect explicitly'
                 raise RuntimeError('Audition edit not correlated; no capture, replay or automatic reconnect')
         capture = b._command('capture 500')
         with b.cv:
