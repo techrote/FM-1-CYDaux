@@ -32,12 +32,13 @@ class Desktop:
         self.receipt = tk.StringVar(value='No acknowledged receipt')
         self.status = tk.StringVar(value='Starting virtual target')
         self.notice = tk.StringVar(value='')
+        self.retirement = tk.StringVar(value='')  # historical unknown outcome, not a current receipt
         root.title('CYDaux | Ecophon virtual performance')
-        root.geometry('740x510')
+        root.geometry('740x560')
         f = ttk.Frame(root, padding=16); f.pack(fill='both', expand=True)
         ttk.Label(f, text='ECOPHON / Virtual performance', font=('TkDefaultFont', 18, 'bold')).pack(anchor='w')
         ttk.Label(f, text='Step-clock • historical receipts only • no physical route').pack(anchor='w')
-        for var in (self.status, self.receipt, self.notice):
+        for var in (self.status, self.receipt, self.notice, self.retirement):
             ttk.Label(f, textvariable=var, wraplength=690).pack(anchor='w', pady=4)
         controls = ttk.Frame(f); controls.pack(fill='x')
         self.buttons = {}
@@ -69,8 +70,9 @@ class Desktop:
         try:
             self.p.stdin.write(cmd + '\nstatus\n'); self.p.stdin.flush()
         except (OSError, ValueError):
-            self.ready = False
-            self.notice.set('Command outcome unknown; no replay')
+            self.ready = self.connected = self.pending = False
+            self.receipt.set('No acknowledged receipt')
+            self.retirement.set('Command outcome unknown; no replay')
             return False
         return True
 
@@ -79,6 +81,7 @@ class Desktop:
             self.closed = True
             self.ready = self.connected = self.pending = False
             self.status.set('Target exited; no live state')
+            self.receipt.set('No acknowledged receipt')
         elif line.startswith('COMMANDS '):
             self.ready = True
             self.status.set('Ready; connect explicitly')
@@ -92,10 +95,16 @@ class Desktop:
             self.receipt.set(line)
         elif line.startswith('STATUS '):
             self.connected = line.startswith('STATUS ready=true')
+            if not self.connected:
+                self.receipt.set('No acknowledged receipt')
             self.pending = False
             self.status.set(line)
         elif line.startswith('REFUSED '):
-            self.notice.set(line)
+            if line.startswith(('REFUSED intervention outcome unknown:', 'REFUSED discovery retired:')):
+                self.retirement.set(line)
+                self.notice.set('')
+            else:
+                self.notice.set(line)
         elif (m := CAPTURE.fullmatch(line)):
             name, count, nonzero = m.groups(); count, nonzero = int(count), int(nonzero)
             path = self.takes / name

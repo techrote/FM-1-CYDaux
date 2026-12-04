@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Qualification-only actual virtual cable reset through the interactive console.
+No physical route; the emulator binary must implement --retirement-smoke.
+The verifier's self-test uses synthetic transcripts, never target evidence.
+"""
+import argparse
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+import wave
+
+COMMANDS = ('play', 'connect', 'rain', 'capture 100', 'dry', 'dry',
+            'connect', 'rain', 'capture 100', 'home', 'capture 100')
+WIRE = re.compile(r'(TX|RX) ms=(\d+) bytes=\[([0-9a-f, ]+)\]')
+
+def require(ok, reason):
+    if not ok:
+        raise AssertionError(reason)
+
+def blocks(log):
+    result, current = [], []
+    for line in log.splitlines():
+        current.append(line)
+        if line.startswith('STATUS '):
+            result.append(current)
+            current = []
+    require(len(result) == len(COMMANDS), 'one status per explicit command')
+    require(any(x.startswith('END virtual console;') for x in current), 'clean console completion')
+    require(not any(WIRE.fullmatch(x) or x.startswith('RECEIPT ') for x in current), 'no trailing mutation')
+    return result
+
+def wire(block, direction):
+    return [bytes.fromhex(m[3].replace(',', ' ')) for line in block
+            if (m := WIRE.fullmatch(line)) and m[1] == direction]
+
+def verify(log, out):
+    b = blocks(log)
+    require('LOCAL PLAY' in b[0], 'standalone PLAY')
+    require('LINK ready generation=1' in b[1], 'initial discovery')
+    require('RECEIPT rain generation=1 ticket=1 APPLIED acknowledged' in b[2], 'initial applied intervention')
+    require(any(x.startswith('WITNESS actual virtual cable reset ') for x in b[4]), 'actual reset marker')
+    tx, rx = wire(b[4], 'TX'), wire(b[4], 'RX')
+    require(len(tx) == len(rx) == 1, 'one retired request and one actual reply')
+    require(len(tx[0]) == 27 and len(rx[0]) == 16, 'expected request/error envelope')
+    for frame in (tx[0], rx[0]):
+        require(frame[:6] == bytes.fromhex('f0 7d 43 59 01 00') and frame[-1] == 0xf7
+                and len(frame) == 15 + frame[13] and all(v < 128 for v in frame[1:-1]), 'valid CY1 envelope')
+    require(tx[0][6] == 5 and rx[0][6] == 9 and rx[0][14] == 3
+            and tx[0][7:13] == rx[0][7:13], 'correlated target session rejection')
+    require('LINK disconnected' in b[4] and b[4][-1].startswith('STATUS disconnected'), 'retired console session')
+    require(any(x.startswith('REFUSED intervention outcome unknown: correlated session retirement; no replay') for x in b[4]), 'truthful unknown outcome')
+    require(not any(x.startswith('RECEIPT ') for x in b[4]), 'no invented receipt')
+    require('REFUSED disconnected; connect first' in b[5] and not wire(b[5], 'TX') and not wire(b[5], 'RX'), 'no disconnected replay')
+    require('LINK ready generation=2' in b[6], 'explicit fresh generation')
+    require('RECEIPT rain generation=2 ticket=1 APPLIED acknowledged' in b[7], 'fresh applied intervention')
+    require('LOCAL HOME' in b[9], 'local HOME')
+    for i, block in enumerate((b[3], b[8], b[10]), 1):
+        name = f'take-{i:03}.wav'
+        captures = [re.fullmatch(r'CAPTURE '+re.escape(name)+r' values=(\d+) nonzero=(\d+)', x) for x in block]
+        captures = [m for m in captures if m]
+        require(len(captures) == 1, 'unique capture receipt')
+        values, nonzero = map(int, captures[0].groups())
+        with wave.open(str(out/name), 'rb') as w:
+            require((w.getnchannels(), w.getsampwidth(), w.getframerate()) == (2, 2, 44100), 'PCM format')
+            require(w.getnframes()*2 == values and 7938 <= values <= 9702, 'bounded capture count')
+            pcm = w.readframes(w.getnframes())
+        require(len(pcm) == values*2 and sum(v != 0 for (v,) in struct.iter_unpack('<h', pcm)) == nonzero, 'exact capture content')
+        require((nonzero > 0) == (i != 3), 'audio after intervention, silence at HOME')
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('emulator', type=Path)
+    p.add_argument('xip', type=Path)
+    p.add_argument('output', type=Path)
+    args = p.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix='retirement-', dir=args.output)).resolve()
+    commands = ''.join(c+'\nstatus\n' for c in COMMANDS)+'quit\n'
+    run = subprocess.run([str(args.emulator.resolve()), str(args.xip.resolve()), str(out), '--retirement-smoke'],
+                         input=commands, text=True, encoding='utf-8', stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, timeout=600, check=False)
+    (out/'console.txt').write_text(run.stdout, encoding='utf-8')
+    require(run.returncode == 0, f'console exit {run.returncode}; see {out}')
+    verify(run.stdout, out)
+    print('ACTUAL retirement PASS: correlated target rejection, no disconnected replay, fresh applied PCM and HOME silence', out)
+
+if __name__ == '__main__':
+    main()
