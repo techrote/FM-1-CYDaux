@@ -230,6 +230,12 @@ class Session:
                         raise ValueError("Retired Ecophon session; allocate a fresh identity")
                     if not self.companion_session and message[6] != 1:
                         raise ValueError("CY1 discovery required on this connection")
+                # A failed first Discover may already have reached the target.
+                # Reserve its identity before the potentially ambiguous send
+                # so the next authenticated lifetime cannot reuse it.
+                if self.population_candidate == ECOPHON_CANDIDATE and not self.companion_session:
+                    self.companion_session = session
+                    self.companion_sequence = message[11] | message[12] << 7
                 self.endpoint.send(message)
                 self._observe_companion(message)
                 # A CC-only editor session must not silence somebody else's

@@ -111,6 +111,29 @@ class EcophonBridgeTests(unittest.TestCase):
         self.assertIsNone(self.peer.next())
         self.assertEqual(attempts, [submit])
 
+    def test_ambiguous_first_discover_reserves_retired_identity(self):
+        self.hello()
+        original_send = self.endpoint.send
+        def ambiguous(data):
+            original_send(data)  # simulate delivery followed by a send error
+            raise EndpointUnavailable("ambiguous first discovery")
+        self.endpoint.send = ambiguous
+        discover = cy(1, 42, 0, (8,))
+        self.midi(discover)
+        self.assertEqual(self.peer.next()["type"], "error")
+        self.assertIsNone(self.peer.next())
+        self.assertEqual(list(self.endpoint.sent), [discover])
+        self.peer.close()
+        self.endpoint.send = original_send
+        self.clock.value += 1.61
+        self.peer = Peer(self.server)
+        self.hello()
+        self.midi(discover)
+        self.assertEqual(self.peer.next()["type"], "error")
+        self.midi(cy(1, 43, 0, (8,)))
+        self.barrier()
+        self.assertEqual(list(self.endpoint.sent), [discover, cy(1, 43, 0, (8,))])
+
     def test_legacy_and_speech_do_not_admit_ecophon(self):
         for candidate in (0, 6, 7):
             ep = MockMidi(echo=False)
