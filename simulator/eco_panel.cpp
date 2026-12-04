@@ -1,4 +1,5 @@
 #include "eco_panel.hpp"
+#include "fm1/ecophon_intervention.hpp"
 #include <algorithm>
 #include <cstdio>
 
@@ -7,8 +8,8 @@ namespace {
 constexpr Rect arc{164,1,76,16};
 constexpr Rect xy{8,100,146,59}, sharing{164,112,148,20}, freeze{164,138,148,21};
 constexpr Rect presets[4]={{8,182,74,22},{85,182,74,22},{162,182,74,22},{239,182,73,22}};
-constexpr Rect play{8,209,59,24},dry{70,209,57,24},stop{130,209,59,24},
-    rain{192,209,57,24},reset{252,209,60,24};
+constexpr Rect play{8,209,59,24},dry{ecoDryRect.x,ecoDryRect.y,ecoDryRect.w,ecoDryRect.h},stop{130,209,59,24},
+    rain{ecoRainRect.x,ecoRainRect.y,ecoRainRect.w,ecoRainRect.h},reset{252,209,60,24};
 void button(Canvas& c,Rect r,const char* text,bool active=false){
     drawPanel(c,r,active?theme::panelActive:theme::panel,active?theme::accent:theme::line);
     drawText(c,r.x+4,r.y+5,text,active?theme::accent:theme::text,1,12);
