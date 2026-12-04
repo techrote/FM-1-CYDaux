@@ -35,15 +35,18 @@ def main():
             page.wait_for_function('state && state.ready && !busy', timeout=120000)
             assert page.get_by_role('button', name='RAIN', exact=True).is_disabled()
 
-            def action(cmd):
+            def action(cmd, cost=1):
                 evidence['stage'] = cmd
                 remaining = backend.snapshot()['remaining']
-                page.get_by_role('button', name=cmd.upper(), exact=True).click(timeout=120000)
-                page.wait_for_function('n => state && state.remaining === n && !state.pending && !busy', arg=remaining-1, timeout=120000)
+                page.get_by_role('button', name=(cmd.split()[1].upper()+' + 500 ms audition' if cmd.startswith('audition ') else cmd.upper()), exact=True).click(timeout=120000)
+                page.wait_for_function('n => state && state.remaining === n && !state.pending && !busy', arg=remaining-cost, timeout=120000)
                 assert not backend.snapshot()['closed']
 
             def capture(index, sounding):
                 action('capture 100')
+                verify_take(index, sounding)
+
+            def verify_take(index, sounding):
                 snap = backend.snapshot()
                 take = snap['takes'][-1]
                 assert len(snap['takes']) == index and (take['nonzero'] > 0) == sounding
@@ -65,7 +68,11 @@ def main():
             assert 'rain generation=2 ticket=1 APPLIED acknowledged' in page.locator('#receipt').inner_text()
             capture(3, True)
             page.screenshot(path=str(args.output/'applied.png'), full_page=True)
-            action('home'); capture(4, False)
+            action('audition dry', cost=2)
+            verify_take(4, True)
+            assert backend.snapshot()['takes'][-1]['label'] in ('DRY APPLIED', 'DRY UNCHANGED')
+            assert page.get_by_text(backend.snapshot()['takes'][-1]['label'], exact=False).count() > 0
+            action('home'); capture(5, False)
             assert page.get_by_role('button', name='RAIN', exact=True).is_disabled()
             assert not errors, errors
             evidence.update(result='PASS', stage='complete', state=backend.snapshot())
@@ -74,7 +81,7 @@ def main():
     finally:
         server.shutdown(); server.server_close(); worker.join(timeout=5); backend.close()
         (args.output/'receipt.json').write_text(json.dumps(evidence, indent=2)+'\n')
-    print('ACTUAL Studio browser PASS: 3 acknowledged edits, 4 browser-decoded WAVs, reconnect and HOME silence')
+    print('ACTUAL Studio browser PASS: 4 acknowledged edits, 5 browser-decoded WAVs, reconnect and HOME silence')
 
 
 if __name__ == '__main__':
