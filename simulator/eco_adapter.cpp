@@ -1,10 +1,11 @@
 #include "eco_adapter.hpp"
+#include "fm1/ecophon_intervention.hpp"
 #include <algorithm>
 
 namespace fm1 {
 namespace {
 constexpr unsigned arcFrames=ECO_RATE/10;
-constexpr std::array<unsigned,3> mutualism{180,200,40}, drought{0,0,255}, recovery{255,220,0};
+constexpr std::array<unsigned,3> mutualism{180,200,40}, drought=ecoDryValues, recovery=ecoRainValues;
 std::array<unsigned,3> blend(const std::array<unsigned,3>& from,const std::array<unsigned,3>& to,unsigned n){
     std::array<unsigned,3> out{};
     for(unsigned i=0;i<3;++i)out[i]=(from[i]*(40-n)+to[i]*n)/40;

@@ -30,8 +30,9 @@ impl Relay {
 }
 impl Drop for Relay {fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}}
 extern "C" {
-    fn pair_open(generation:u32,session:u32,now:u32)->i32;
-    fn pair_close();
+    fn pair_touch_open(generation:u32,session:u32,now:u32)->i32;
+    fn pair_touch_close();
+    fn pair_touch(phase:u32,x:i32,y:i32,generation:u32,now:u32)->i32;
     fn pair_begin(f:u32,s:u32,p:u32,intent:u32,now:u32)->i32;
     fn pair_pump(now:u32,out:*mut u8,capacity:usize)->i32;
     fn pair_receive(generation:u32,p:*const u8,n:usize,now:u32)->i32;
@@ -87,8 +88,11 @@ fn pcm(m:&mut Machine,ms:u64,sounding:bool,path:&Path) {
     let mut f=fs::File::create(path).unwrap();for &sample in p{f.write_all(&sample.to_le_bytes()).unwrap();}
     println!("PCM file={} values={} nonzero={nonzero}",path.display(),p.len());
 }
-fn transact(m:&mut Machine,relay:&mut Relay,g:u32,values:[u32;4],ticket:u32,busy:&mut usize)->Vec<u8>{
-    assert_eq!(unsafe{pair_begin(values[0],values[1],values[2],values[3],now(m))},1);
+fn transact(m:&mut Machine,relay:&mut Relay,g:u32,x:i32,ticket:u32,busy:&mut usize)->Vec<u8>{
+    assert_eq!(unsafe{pair_touch(0,x,220,g,now(m))},0);
+    assert_eq!(unsafe{pair_touch(2,x,220,g,now(m))},1);
+    assert_eq!(unsafe{pair_touch(0,x,220,g,now(m))},0);
+    assert_eq!(unsafe{pair_touch(2,x,220,g,now(m))},0); // no queued gesture while busy
     assert_eq!(unsafe{pair_ticket()},0);let mut prior=None;let mut ack=None;
     for _ in 0..40 {
         if let Some(r)=pump(m,relay,g,busy,&mut prior){
@@ -114,26 +118,34 @@ fn main(){
     pcm(&mut m,100,true,&out.join("lead-in.s16le"));
     let mut busy=0;let mut prior=None;
     let mut relay=Relay::new();relay.control("OPEN",now(&m),"OPEN");
-    assert_eq!(unsafe{pair_open(1,81,now(&m))},1);
+    assert_eq!(unsafe{pair_touch_open(1,81,now(&m))},1);
     assert!(pump(&mut m,&mut relay,1,&mut busy,&mut prior).is_some());assert_eq!(flags(),7);
-    let ack=transact(&mut m,&mut relay,1,[255,220,0,1],1,&mut busy);
+    // Crossed/cancelled touches must never enqueue a wire mutation.
+    for (phase,x) in [(0,80),(1,200),(2,80),(0,200),(3,200),(2,200)] {
+        assert_eq!(unsafe{pair_touch(phase,x,220,1,now(&m))},0);
+    }
+    assert_eq!(flags(),7);assert_eq!(unsafe{pair_ticket()},0);
+    let ack=transact(&mut m,&mut relay,1,200,1,&mut busy);
     pcm(&mut m,100,true,&out.join("rain.s16le"));
-    let _=transact(&mut m,&mut relay,1,[0,0,255,1],2,&mut busy);
+    let _=transact(&mut m,&mut relay,1,80,2,&mut busy);
     pcm(&mut m,100,true,&out.join("dry.s16le"));
     // A stale generation/duplicate ACK must neither be accepted nor retire a healthy idle session.
     advance(&mut m,751);assert_eq!(unsafe{pair_receive(1,ack.as_ptr(),ack.len(),now(&m))},0);assert_eq!(flags(),15);
-    unsafe{pair_close()};relay.control("DROP",now(&m),"DROP");
+    assert_eq!(unsafe{pair_touch(0,80,220,1,now(&m))},0);
+    unsafe{pair_touch_close()};relay.control("DROP",now(&m),"DROP");
     advance(&mut m,1000);relay.control("EARLY",now(&m),"GUARD");
     advance(&mut m,650);relay.control("OPEN",now(&m),"OPEN");
-    assert_eq!(unsafe{pair_open(2,82,now(&m))},1);
+    assert_eq!(unsafe{pair_touch_open(2,82,now(&m))},1);
     assert!(pump(&mut m,&mut relay,2,&mut busy,&mut prior).is_some());assert_eq!(flags(),7);
     // Previously captured real ACK injected at the relay boundary.
     // Not a claim of a naturally delayed target USB packet.
     assert!(relay.bytes("STALE",now(&m),&ack,"STALE").is_empty());
     assert_eq!(unsafe{pair_receive(1,ack.as_ptr(),ack.len(),now(&m))},0);
-    let _=transact(&mut m,&mut relay,2,[255,220,0,1],1,&mut busy);
+    assert_eq!(unsafe{pair_touch(2,80,220,1,now(&m))},0);
+    assert_eq!(unsafe{pair_touch(2,80,220,2,now(&m))},0);
+    let _=transact(&mut m,&mut relay,2,200,1,&mut busy);
     pcm(&mut m,100,true,&out.join("recovered.s16le"));
     press(&mut m,"HOME");advance(&mut m,100);pcm(&mut m,100,false,&out.join("home.s16le"));
     relay.control("DROP",now(&m),"DROP");relay.finish();
-    println!("PASS actual paired C++ codec, authenticated TCP and target virtual USB; BUSY count={busy}; full FIFO coverage={}",if busy>0{"REACHED"}else{"NOT_REACHED"});
+    println!("PASS shared DRY/RAIN touch capture, actual paired C++ codec, authenticated TCP and target virtual USB; BUSY count={busy}; full FIFO coverage={}",if busy>0{"REACHED"}else{"NOT_REACHED"});
 }
