@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Focused companion integration; pinned PLATFORM #154 build recipe.
+set -euo pipefail
+export LC_ALL=C
+CYD_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TARGET=14e0b11c6cf91576aee0640a085910a0aa69e903
+DINGHY=92f17b28f2d05f2f78fd1b160b58475d518902c8
+EMU=736aded65c8e2e9d652cf595fca248734483a877
+TC_SHA=cb896562418a2be93edb9bac26af4bc81a106a32974002a78e6b9fc203c93990
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+RES="$CYD_ROOT/ecophon-tcp-results"
+mkdir -p "$RES"
+checkout() {
+    git init -q "$2"
+    git -C "$2" remote add origin "$1"
+    git -C "$2" fetch --depth=1 origin "$3"
+    git -C "$2" checkout --detach FETCH_HEAD
+    test "$(git -C "$2" rev-parse HEAD)" = "$3"
+}
+checkout https://github.com/techrote/FM-1-VIBEWARE.git "$TMP/platform" "$TARGET"
+ROOT="$TMP/platform"
+HERE="$ROOT/platform/companion"
+ENGINE="$ROOT/instruments/ecophon"
+PLATFORM="$ROOT/platform/emulator"
+test "$(git -C "$CYD_ROOT" hash-object bridge/server.py)" = 635f7d744f04248e5564920ee943246a867382a5
+printf 'platform=%s\nplatform_tree=%s\ncompanion=%s\ncompanion_tree=%s\ndinghy=%s\nemulator=%s\ntoolchain_archive=%s\n' "$TARGET" "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')" "$(git -C "$CYD_ROOT" rev-parse HEAD)" "$(git -C "$CYD_ROOT" rev-parse 'HEAD^{tree}')" "$DINGHY" "$EMU" "$TC_SHA" > "$RES/pins.txt"
+export CYDAUX_TCP_RELAY="$CYD_ROOT/tools/ecophon_tcp_relay.py"
+# Full original companion source, not reconstructed frame helpers.
+for source in "$ROOT/qualification/ecophon_paired_codec.cpp" "$CYD_ROOT/src/companion.cpp"; do
+    g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I"$CYD_ROOT/include" \
+        -c "$source" -o "$TMP/$(basename "$source" .cpp).o"
+done
+ar rcs "$TMP/libecopair.a" "$TMP/ecophon_paired_codec.o" "$TMP/companion.o"
+checkout https://github.com/zvenson/dinghy.git "$TMP/dinghy" "$DINGHY"
+checkout https://github.com/joakimeriksson/fm1-emu.git "$TMP/emu" "$EMU"
+curl -fL --retry 2 --max-time 240 -o "$TMP/tc.tar.xz" https://github.com/jvitkauskas/pi32v2-llvm/releases/download/pi32v2-23.1.5-2/pi32v2-llvm-23.1.5-2-linux-x64.tar.xz
+printf '%s  %s\n' "$TC_SHA" "$TMP/tc.tar.xz" | sha256sum -c -
+mkdir "$TMP/tc" "$TMP/source"
+tar -xJf "$TMP/tc.tar.xz" -C "$TMP/tc" --strip-components=1
+TC="$TMP/tc/bin"
+"$TC/clang" --version > "$RES/compiler.txt"
+git -C "$TMP/dinghy" archive "$DINGHY" | tar -x -C "$TMP/source"
+python3 "$HERE/prepare_platform.py" "$TMP/source"
+cp "$PLATFORM/ecophon_app.c" "$TMP/source/firmware/src/dinghy.c"
+cd "$TMP/source"
+"$TC/clang" -target pi32v2 -mcpu=ac791n -Os -ffunction-sections -fno-builtin -Wall -Wno-unused-function \
+    -Ifirmware/hal -Ifirmware/src -Ifirmware/gen -I"$ENGINE" -I"$HERE" -I"$PLATFORM" -I"$PLATFORM/include" \
+    -DVIBEWARE_ECOPHON_CYD_CANDIDATE=1 -DAPP_VER='"dev"' -DFELUCCA_ID='"FM-1_990"' -c firmware/src/dinghy.c -o "$TMP/app.o"
+for source in "$ENGINE/ecophon.c" "$HERE/cyd_endpoint.c" "$HERE/arithmetic.c"; do
+    "$TC/clang" -target pi32v2 -mcpu=ac791n -Os -ffreestanding -fno-builtin -ffunction-sections \
+        -I"$PLATFORM/include" -I"$HERE" -Wall -Wextra -Werror -c "$source" -o "$TMP/$(basename "$source" .c).o"
+done
+for source in firmware/crt0.S firmware/hal/fm1_vec.S firmware/hal/fm1_isr.S; do
+    "$TC/clang" -target pi32v2 -mcpu=ac791n -c "$source" -o "$TMP/$(basename "$source" .S).o"
+done
+"$TC/ld.lld" --gc-sections -e _start -T firmware/app.ld -Map="$RES/ecophon.map" \
+    "$TMP/crt0.o" "$TMP/fm1_vec.o" "$TMP/fm1_isr.o" "$TMP/app.o" "$TMP/ecophon.o" "$TMP/cyd_endpoint.o" "$TMP/arithmetic.o" -o "$TMP/ecophon.elf"
+test -z "$("$TC/llvm-nm" -u "$TMP/ecophon.elf")"
+"$TC/llvm-size" -A "$TMP/ecophon.elf" | tee "$RES/target-size.txt"
+"$TC/llvm-readelf" -h -l "$TMP/ecophon.elf" > "$RES/target-elf.txt"
+python3 "$PLATFORM/elf_xip.py" "$TMP/ecophon.elf" "$TMP/ecophon.xip.bin" | tee "$RES/xip.json"
+mkdir -p "$TMP/harness/src"
+cp "$CYD_ROOT/tools/ecophon_tcp_target.rs" "$TMP/harness/src/main.rs"
+cat > "$TMP/harness/build.rs" <<'BUILD'
+fn main() {
+    println!("cargo:rustc-link-search=native={}",std::env::var("ECO_PAIR_LIB").unwrap());
+    println!("cargo:rustc-link-lib=static=ecopair");
+    println!("cargo:rustc-link-lib=dylib=stdc++");
+}
+BUILD
+export ECO_PAIR_LIB="$TMP"
+cat > "$TMP/harness/Cargo.toml" <<MANIFEST
+[package]
+name = "ecophon-cyd-usb"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+fm1-soc = { path = "$TMP/emu/crates/fm1-soc" }
+fm1-core = { path = "$TMP/emu/crates/fm1-core" }
+[profile.release]
+opt-level = 3
+MANIFEST
+cargo build --release --offline --manifest-path "$TMP/harness/Cargo.toml"
+timeout 600 "$TMP/harness/target/release/ecophon-cyd-usb" "$TMP/ecophon.xip.bin" "$RES" | tee "$RES/paired-virtual-usb.txt"
+# Deliberately no ELF/XIP or emulator binary in results.
