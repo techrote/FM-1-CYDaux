@@ -15,6 +15,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Install graphical evaluator test prerequisites
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth
       - name: Execute focused paired target through real TCP bridge
         run: bash tools/ecophon_tcp_target_ci.sh
       - uses: actions/upload-artifact@v4

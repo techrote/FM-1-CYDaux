@@ -2,6 +2,7 @@
 # Focused companion integration; pinned PLATFORM #154 build recipe.
 set -euo pipefail
 MODE="${1:-ci}"
+OWNER_TAKES="${2:-}"
 case "$MODE" in ci|--interactive) ;; *) echo "usage: $0 [--interactive]" >&2; exit 2;; esac
 export LC_ALL=C
 CYD_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -87,11 +88,12 @@ MANIFEST
 cargo build --release --offline --manifest-path "$TMP/harness/Cargo.toml"
 BIN="$TMP/harness/target/release/ecophon-cyd-usb"
 if [[ "$MODE" == "--interactive" ]]; then
-    "$BIN" "$TMP/ecophon.xip.bin" "$RES/owner-takes" --interactive
+    "$BIN" "$TMP/ecophon.xip.bin" "${OWNER_TAKES:-$RES/owner-takes}" --interactive
 else
     timeout 600 "$BIN" "$TMP/ecophon.xip.bin" "$RES" | tee "$RES/paired-virtual-usb.txt"
     printf '%s\n' play dry connect rain 'capture 100' status dry 'capture 100' 'capture 1000' 'capture 300' status rain connect rain 'capture 100' home 'capture 100' quit |
         timeout 600 "$BIN" "$TMP/ecophon.xip.bin" "$RES/console" --interactive | tee "$RES/console.txt"
     python3 "$CYD_ROOT/tools/ecophon_tcp_console_check.py" "$RES"
+    timeout 600 xvfb-run -a python3 "$CYD_ROOT/tools/ecophon_tcp_gui.py" --smoke "$BIN" "$TMP/ecophon.xip.bin" --output "$RES/gui-takes" | tee "$RES/gui.txt"
 fi
 # Deliberately no ELF/XIP or emulator binary in results.
