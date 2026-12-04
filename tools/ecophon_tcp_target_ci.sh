@@ -19,6 +19,7 @@ if [[ "$MODE" == "ci" ]]; then
     timeout 60 python3 "$CYD_ROOT/tools/test_retirement_check.py" 2>&1 | tee "$RES/retirement-verifier-component.txt"
     timeout 60 python3 "$CYD_ROOT/tools/test_studio_retirement.py" 2>&1 | tee "$RES/studio-retirement-component.txt"
     timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_gui_retirement.py" 2>&1 | tee "$RES/gui-retirement-component.txt"
+    timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_gui_timeout.py" 2>&1 | tee "$RES/gui-timeout-component.txt"
 fi
 checkout() {
     git init -q "$2"

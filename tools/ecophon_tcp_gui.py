@@ -27,6 +27,9 @@ class Desktop:
                                   stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
         self.ready = self.connected = self.pending = self.closed = False
         self.closing = None
+        self.failed = False
+        self.command_timeout = 120.0
+        self.command_deadline = None
         self.remaining = 120
         self.files = {}
         self.receipt = tk.StringVar(value='No acknowledged receipt')
@@ -65,23 +68,41 @@ class Desktop:
         if cmd in ('rain', 'dry') and not self.connected:
             return False
         self.pending = True
+        self.command_deadline = time.monotonic() + self.command_timeout
         self.remaining -= 1
         self.notice.set('')
         try:
             self.p.stdin.write(cmd + '\nstatus\n'); self.p.stdin.flush()
         except (OSError, ValueError):
-            self.ready = self.connected = self.pending = False
-            self.receipt.set('No acknowledged receipt')
-            self.retirement.set('Command outcome unknown; no replay')
+            self.fail_command('Command write failed; outcome unknown; no replay; restart explicitly')
             return False
         return True
+
+    def fail_command(self, reason):
+        # A sent command cannot be undone. Retire this local evaluator rather
+        # than accept late records or replay a possibly applied intervention.
+        self.failed = True
+        self.ready = self.connected = self.pending = False
+        self.command_deadline = None
+        self.receipt.set('No acknowledged receipt')
+        previous = self.retirement.get()
+        self.retirement.set(f'{previous} | {reason}' if previous else reason)
+        self.status.set('Virtual target unavailable; restart explicitly')
+        try: os.killpg(self.p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
 
     def consume(self, line):
         if line is None:
             self.closed = True
+            if self.pending and self.closing is None:
+                self.fail_command('Target exited during command; outcome unknown; no replay; restart explicitly')
             self.ready = self.connected = self.pending = False
-            self.status.set('Target exited; no live state')
+            self.command_deadline = None
+            if not self.failed:
+                self.status.set('Target exited; no live state')
             self.receipt.set('No acknowledged receipt')
+        elif self.failed or self.closed:
+            return  # queued records cannot revive a retired evaluator
         elif line.startswith('COMMANDS '):
             self.ready = True
             self.status.set('Ready; connect explicitly')
@@ -98,6 +119,7 @@ class Desktop:
             if not self.connected:
                 self.receipt.set('No acknowledged receipt')
             self.pending = False
+            self.command_deadline = None
             self.status.set(line)
         elif line.startswith('REFUSED '):
             if line.startswith(('REFUSED intervention outcome unknown:', 'REFUSED discovery retired:')):
@@ -133,11 +155,16 @@ class Desktop:
         self.closing = time.monotonic()
         self.ready = False
         try:
-            self.p.stdin.write('quit\n'); self.p.stdin.flush(); self.p.stdin.close()
+            if not self.failed:
+                self.p.stdin.write('quit\n'); self.p.stdin.flush()
+            self.p.stdin.close()
         except (OSError, ValueError):
             pass
 
     def poll(self):
+        if (self.pending and self.closing is None and self.command_deadline is not None
+                and time.monotonic() >= self.command_deadline):
+            self.fail_command('Command timed out; outcome unknown; no replay; restart explicitly')
         for _ in range(100):
             try: self.consume(self.events.get_nowait())
             except queue.Empty: break
