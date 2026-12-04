@@ -17,6 +17,8 @@ jobs:
           persist-credentials: false
       - name: Install graphical evaluator test prerequisites
         run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth
+      - name: Install existing Studio browser witness dependency
+        run: python3 -m pip install playwright==1.62.0
       - name: Execute focused paired target through real TCP bridge
         run: bash tools/ecophon_tcp_target_ci.sh
       - uses: actions/upload-artifact@v4

@@ -308,12 +308,25 @@ def handler_factory(engine: Engine):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", help="Use a specific compiled simulator")
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--binary", help="Use a specific compiled simulator")
+    backend.add_argument("--actual-ecophon", action="store_true", help="Opt-in actual virtual FM-1 Ecophon (Linux source-build)")
     parser.add_argument("--port", type=int, default=8781, help="Loopback HTTP port (default: 8781)")
     parser.add_argument("--no-open", action="store_true", help="Do not open a browser")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("port must be in 0..65535")
+    if args.actual_ecophon:
+        tools = ROOT / "tools"
+        if not (tools / "ecophon_tcp_studio.py").is_file():
+            parser.error("Actual Ecophon requires the full Linux source checkout; native package unchanged")
+        sys.path.insert(0, str(tools))
+        from ecophon_tcp_studio import serve
+        try:
+            return serve(args.port, args.no_open)
+        except (OSError, RuntimeError) as error:
+            print(f"Actual Ecophon: {error}", file=sys.stderr)
+            return 1
     engine = None
     server = None
     try:

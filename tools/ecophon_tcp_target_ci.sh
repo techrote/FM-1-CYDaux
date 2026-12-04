@@ -95,5 +95,7 @@ else
         timeout 600 "$BIN" "$TMP/ecophon.xip.bin" "$RES/console" --interactive | tee "$RES/console.txt"
     python3 "$CYD_ROOT/tools/ecophon_tcp_console_check.py" "$RES"
     timeout 600 xvfb-run -a python3 "$CYD_ROOT/tools/ecophon_tcp_gui.py" --smoke "$BIN" "$TMP/ecophon.xip.bin" --output "$RES/gui-takes" | tee "$RES/gui.txt"
+    python3 "$CYD_ROOT/tools/ecophon_tcp_studio_check.py" 2>&1 | tee "$RES/studio-component.txt"
+    timeout 600 python3 "$CYD_ROOT/tools/ecophon_tcp_studio_browser.py" "$BIN" "$TMP/ecophon.xip.bin" "$RES/studio-browser" | tee "$RES/studio-browser.txt"
 fi
 # Deliberately no ELF/XIP or emulator binary in results.
