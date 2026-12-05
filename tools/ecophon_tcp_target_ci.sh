@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Focused companion integration; pinned PLATFORM #154 build recipe.
+# Focused companion integration; QA143/PLATFORM100 eligible frozen #158 build recipe.
 set -euo pipefail
 MODE="${1:-ci}"
 OWNER_TAKES="${2:-}"
 case "$MODE" in ci|--interactive) ;; *) echo "usage: $0 [--interactive]" >&2; exit 2;; esac
 export LC_ALL=C
 CYD_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET=14e0b11c6cf91576aee0640a085910a0aa69e903
+TARGET=4a3586a805dd0486046ea79458a5de2bae781d24
+TARGET_TREE=92c490c4dcf348e5618a2e3d3d0770742ac3e37a
+TARGET_XIP_SHA=72073996b72a42218c4a169a45b1abfb0f14c8b20648e114af003108f7c5b981
 DINGHY=92f17b28f2d05f2f78fd1b160b58475d518902c8
 EMU=736aded65c8e2e9d652cf595fca248734483a877
 TC_SHA=cb896562418a2be93edb9bac26af4bc81a106a32974002a78e6b9fc203c93990
@@ -34,6 +36,7 @@ checkout() {
 }
 checkout https://github.com/techrote/FM-1-VIBEWARE.git "$TMP/platform" "$TARGET"
 ROOT="$TMP/platform"
+test "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')" = "$TARGET_TREE"
 HERE="$ROOT/platform/companion"
 ENGINE="$ROOT/instruments/ecophon"
 PLATFORM="$ROOT/platform/emulator"
@@ -56,6 +59,8 @@ TC="$TMP/tc/bin"
 "$TC/clang" --version > "$RES/compiler.txt"
 git -C "$TMP/dinghy" archive "$DINGHY" | tar -x -C "$TMP/source"
 python3 "$HERE/prepare_platform.py" "$TMP/source"
+python3 "$HERE/prepare_config_epoch.py" "$TMP/source"
+python3 "$HERE/prepare_ota_epoch.py" "$TMP/source"
 cp "$PLATFORM/ecophon_app.c" "$TMP/source/firmware/src/dinghy.c"
 cd "$TMP/source"
 "$TC/clang" -target pi32v2 -mcpu=ac791n -Os -ffunction-sections -fno-builtin -Wall -Wno-unused-function \
@@ -74,6 +79,7 @@ test -z "$("$TC/llvm-nm" -u "$TMP/ecophon.elf")"
 "$TC/llvm-size" -A "$TMP/ecophon.elf" | tee "$RES/target-size.txt"
 "$TC/llvm-readelf" -h -l "$TMP/ecophon.elf" > "$RES/target-elf.txt"
 python3 "$PLATFORM/elf_xip.py" "$TMP/ecophon.elf" "$TMP/ecophon.xip.bin" | tee "$RES/xip.json"
+printf '%s  %s\n' "$TARGET_XIP_SHA" "$TMP/ecophon.xip.bin" | sha256sum -c - | tee "$RES/xip-identity.txt"
 mkdir -p "$TMP/harness/src"
 cp "$CYD_ROOT/tools/ecophon_tcp_target.rs" "$TMP/harness/src/main.rs"
 cp "$CYD_ROOT/tools/ecophon_tcp_interactive.rs" "$TMP/harness/src/interactive.rs"
