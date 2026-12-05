@@ -53,6 +53,7 @@ class Backend:
             return dict(ready=self.ready, connected=self.connected, pending=self.pending,
                         closed=self.closed, remaining=self.remaining, status=self.status,
                         receipt=self.receipt, notice=self.notice, retirement=self.retirement,
+                        manual_available=self.gate.manual_available(),
                         audition_available=self.gate.available(),
                         takes=[dict(name=n, values=v, nonzero=z, label=self.gate.labels.get(n, '')) for n, (_, v, z) in self.files.items()])
 
@@ -88,9 +89,8 @@ class Backend:
             self.connected = False
             self.receipt = ''
         elif RECEIPT.fullmatch(line):
-            if self.gate.receipt is not None:
-                self.receipt = line
-            else:
+            # The command owner publishes only after matching terminal STATUS.
+            if self.gate.receipt is None:
                 self.receipt = ''
                 self.notice = 'Uncorrelated receipt; disconnect and reconnect explicitly'
         elif line.startswith('STATUS ') and self.pending:
@@ -180,7 +180,7 @@ PAGE = '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewp
 <h1>Companion Studio / Ecophon</h1><p>Actual virtual FM-1 · step-clock audition · no live telemetry, continuous streaming or physical route.</p><section><p id="status">Starting…</p><p id="receipt"></p><p id="notice" role="status"></p><p id="retirement"></p><small id="budget"></small></section><section id="controls"></section><section><h2>Verified target takes</h2><div id="takes"></div></section><small>Close this server with Ctrl+C. Relaunch the standard Studio without --actual-ecophon to use native instruments.</small>
 <script>const token='TOKEN', commands=COMMANDS;let busy=false,state=null,epoch=0;const buttons=new Map(),listed=new Map();const el=id=>document.getElementById(id);
 for(const cmd of commands){const b=document.createElement('button');b.textContent=cmd.startsWith('audition ')?cmd.split(' ')[1].toUpperCase()+' + 500 ms audition':cmd.toUpperCase();b.disabled=true;b.onclick=()=>send(cmd);el('controls').append(b);buttons.set(cmd,b)}
-function render(s){state=s;el('status').textContent=s.status;el('receipt').textContent=s.receipt?'Historical receipt: '+s.receipt:'No acknowledged receipt in this session';el('notice').textContent=s.notice;el('retirement').textContent=s.retirement&&s.retirement!==s.notice?'Last session retirement: '+s.retirement:'';el('budget').textContent=s.remaining+' actions remaining';for(const [c,b] of buttons)b.disabled=busy||!s.ready||s.pending||s.closed||!s.remaining||(['dry','rain'].includes(c)&&!s.connected)||(c.startsWith('audition ')&&!s.audition_available);for(const t of s.takes){const label=t.name+' · '+(t.values/88200).toFixed(3)+' s · '+t.nonzero+'/'+t.values+' nonzero'+(t.label?' · '+t.label:'');if(listed.has(t.name)){listed.get(t.name).textContent=label;continue}const p=document.createElement('p');p.textContent=label;listed.set(t.name,p);const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/takes/'+t.name;el('takes').append(p,a)}}
+function render(s){state=s;el('status').textContent=s.status;el('receipt').textContent=s.receipt?'Historical receipt: '+s.receipt:'No acknowledged receipt in this session';el('notice').textContent=s.notice;el('retirement').textContent=s.retirement&&s.retirement!==s.notice?'Last session retirement: '+s.retirement:'';el('budget').textContent=s.remaining+' actions remaining';for(const [c,b] of buttons)b.disabled=busy||!s.ready||s.pending||s.closed||!s.remaining||(['dry','rain'].includes(c)&&!s.manual_available)||(c.startsWith('audition ')&&!s.audition_available);for(const t of s.takes){const label=t.name+' · '+(t.values/88200).toFixed(3)+' s · '+t.nonzero+'/'+t.values+' nonzero'+(t.label?' · '+t.label:'');if(listed.has(t.name)){listed.get(t.name).textContent=label;continue}const p=document.createElement('p');p.textContent=label;listed.set(t.name,p);const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/takes/'+t.name;el('takes').append(p,a)}}
 async function refresh(){if(busy)return;const e0=++epoch;try{const r=await fetch('/state',{cache:'no-store'});if(!r.ok)throw Error('State unavailable');const s=await r.json();if(!busy&&e0===epoch)render(s)}catch(e){if(!busy&&e0===epoch){for(const b of buttons.values())b.disabled=true;el('notice').textContent=e.message}}}
 async function send(cmd){if(busy)return;busy=true;++epoch;render(state);let error='';try{const r=await fetch('/command',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':token},body:JSON.stringify({command:cmd})});const s=await r.json();if(!r.ok)throw Error(s.error);render(s)}catch(e){error=e.message}finally{busy=false;await refresh();if(error)el('notice').textContent=error}}
 refresh();setInterval(refresh,750);</script></html>'''

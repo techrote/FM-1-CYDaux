@@ -30,6 +30,11 @@ class AuditionGate:
             else:
                 self.generation, self.receipt = None, None
 
+    def manual_available(self):
+        b = self.backend
+        return bool(b.ready and b.connected and not b.closed and not b.pending
+                    and self.generation is not None and b.remaining >= 1)
+
     def available(self):
         b = self.backend
         return bool(b.ready and b.connected and not b.closed and not b.pending
@@ -41,11 +46,35 @@ class AuditionGate:
         if not self.owner.acquire(blocking=False):
             raise RuntimeError('Another Studio operation is outstanding')
         try:
+            if cmd in ('rain', 'dry'):
+                return self._manual_edit(cmd)
             if cmd not in AUDITIONS:
                 return self.backend._command(cmd)
             return self._audition(cmd.split()[1])
         finally:
             self.owner.release()
+
+    def _manual_edit(self, gesture):
+        b = self.backend
+        with b.cv:
+            if not self.manual_available():
+                raise RuntimeError('Disconnect and reconnect explicitly before another intervention')
+            generation, ticket = self.generation, self.ticket + 1
+            self.receipt = None
+            b.receipt = ''
+        edit = b._command(gesture)
+        with b.cv:
+            receipt = self.receipt
+            if (receipt and receipt[:3] == (gesture, generation, ticket)
+                    and self._correlated(edit, generation, ticket, receipt[3])):
+                b.receipt = f'RECEIPT {gesture} generation={generation} ticket={ticket} {receipt[3]} acknowledged'
+                return b.snapshot()
+            self.generation, self.receipt = None, None
+            b.receipt = ''
+            if not edit['connected'] and edit['notice'].startswith('REFUSED intervention outcome unknown:'):
+                return b.snapshot()
+            b.notice = 'Manual edit outcome uncorrelated; disconnect and reconnect explicitly'
+            raise RuntimeError('Manual edit not correlated; no replay or automatic reconnect')
 
     def _audition(self, gesture):
         b = self.backend
@@ -55,6 +84,7 @@ class AuditionGate:
             generation, ticket = self.generation, self.ticket + 1
             before = set(b.files)
             self.receipt = None
+            b.receipt = ''
         edit = b._command(gesture)
         with b.cv:
             receipt = self.receipt
@@ -65,6 +95,7 @@ class AuditionGate:
                 b.receipt = ''
                 b.notice = 'Audition edit outcome uncorrelated; disconnect and reconnect explicitly'
                 raise RuntimeError('Audition edit not correlated; no capture, replay or automatic reconnect')
+            b.receipt = f'RECEIPT {gesture} generation={generation} ticket={ticket} {receipt[3]} acknowledged'
         capture = b._command('capture 500')
         with b.cv:
             added = set(b.files) - before

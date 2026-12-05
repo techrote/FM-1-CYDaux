@@ -40,7 +40,7 @@ for line in sys.stdin:
         print(f'CAPTURE {name} values={count} nonzero={count if playing else 0}')
     elif c=='status':
         if '--stall' in sys.argv: time.sleep(20)
-        print('STATUS ready=true (historical receipt)' if active else 'STATUS disconnected; no live telemetry')
+        print(f'STATUS ready=true idle=true last_ack={str(bool(ticket)).lower()} ticket={ticket} outcome={3 if ticket else 0} (historical receipt; not live telemetry)' if active else 'STATUS disconnected; no live telemetry')
     sys.stdout.flush()
 '''
 

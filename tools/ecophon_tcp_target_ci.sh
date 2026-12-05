@@ -21,6 +21,7 @@ if [[ "$MODE" == "ci" ]]; then
     timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_gui_retirement.py" 2>&1 | tee "$RES/gui-retirement-component.txt"
     timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_gui_timeout.py" 2>&1 | tee "$RES/gui-timeout-component.txt"
     timeout 60 python3 "$CYD_ROOT/tools/test_studio_audition_gate.py" 2>&1 | tee "$RES/studio-audition-gate-component.txt"
+    timeout 60 python3 "$CYD_ROOT/tools/test_studio_manual_receipt.py" 2>&1 | tee "$RES/studio-manual-receipt-component.txt"
     timeout 60 python3 "$CYD_ROOT/tools/test_studio_audition_http.py" 2>&1 | tee "$RES/studio-audition-http-component.txt"
     timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_gui_audition.py" 2>&1 | tee "$RES/gui-audition-component.txt"
 fi

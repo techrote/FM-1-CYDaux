@@ -14,17 +14,18 @@ from ecophon_tcp_studio import Backend, server_for
 MOCK = r'''
 import sys, wave, struct
 from pathlib import Path
-out=Path(sys.argv[1]); active=False; gen=0; take=0
+out=Path(sys.argv[1]); active=False; gen=0; take=0; ack=False
 print('COMMANDS play home connect disconnect dry rain capture status quit',flush=True)
 for line in sys.stdin:
     c=line.strip()
     with (out/'commands.txt').open('a') as f: f.write(c+'\n')
     if c=='quit': break
     if c=='connect':
-        gen+=1;active=True
+        gen+=1;active=True;ack=False
         print(f'LINK ready generation={gen}')
     elif c=='rain':
         assert active
+        ack=True
         print(f'RECEIPT rain generation={gen} ticket=1 APPLIED acknowledged')
     elif c=='dry':
         assert active
@@ -40,7 +41,7 @@ for line in sys.stdin:
             w.writeframes(struct.pack('<h',5)*8820)
         print(f'CAPTURE {name} values=8820 nonzero=8820')
     elif c=='status':
-        print('STATUS ready=true (historical receipt)' if active else 'STATUS disconnected; no live telemetry')
+        print(f'STATUS ready=true idle=true last_ack={str(ack).lower()} ticket={int(ack)} outcome={3 if ack else 0} (historical receipt; not live telemetry)' if active else 'STATUS disconnected; no live telemetry')
     sys.stdout.flush()
 '''
 
