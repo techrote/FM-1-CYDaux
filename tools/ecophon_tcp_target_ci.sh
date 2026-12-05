@@ -14,15 +14,26 @@ EMU=736aded65c8e2e9d652cf595fca248734483a877
 TC_SHA=cb896562418a2be93edb9bac26af4bc81a106a32974002a78e6b9fc203c93990
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-RES="$CYD_ROOT/ecophon-tcp-results"
-mkdir -p "$RES"
+CI_PATH="$CYD_ROOT/ecophon-tcp-results"
+CI_RES=$(realpath -m -- "$CI_PATH")
+# Compare canonical destinations before creating or claiming any owner directory.
+owner_path() {
+    local path
+    path=$(realpath -m -- "$1") || return 2
+    case "$path" in /|"$CI_RES"|"$CI_RES"/*)
+        echo "Owner takes cannot overlap CI results: $path" >&2; return 2;; esac
+    case "$CI_RES" in "$path"/*)
+        echo "Owner takes cannot contain CI results: $path" >&2; return 2;; esac
+    printf '%s\n' "$path"
+}
 if [[ "$MODE" == "--interactive" ]]; then
     if [[ -n "$OWNER_TAKES" ]]; then
-        # Resolve caller-relative paths before the build changes directory.
-        mkdir -p -- "$OWNER_TAKES"
-        RES=$(cd -- "$OWNER_TAKES" && pwd -P)
+        RES=$(owner_path "$OWNER_TAKES")
+        mkdir -p -- "$RES"
     else
-        RES=$(mktemp -d "$RES/owner-takes.XXXXXX")
+        OWNER_ROOT=$(owner_path "$CYD_ROOT/ecophon-owner-results")
+        mkdir -p -- "$OWNER_ROOT"
+        RES=$(mktemp -d "$OWNER_ROOT/owner-takes.XXXXXX")
     fi
     # Never overwrite an earlier audition or its provenance. The permanent
     # marker also arbitrates simultaneous launches targeting the same directory.
@@ -32,6 +43,18 @@ if [[ "$MODE" == "--interactive" ]]; then
         exit 2
     fi
     printf 'Takes: %s\n' "$RES"
+else
+    # Preserve earlier #55 owner claims and never follow an output symlink.
+    if [[ -L "$CI_PATH" ]]; then
+        echo "CI results root must not be a symlink: $CI_PATH" >&2; exit 2
+    fi
+    RES="$CI_RES"
+    mkdir -p -- "$RES"
+    conflict=$(find "$RES" \( -name .cydaux-session -o -type l \) -print -quit)
+    if [[ -n "$conflict" ]]; then
+        echo "CI results contain an owner claim or symlink; use a fresh checkout: $conflict" >&2
+        exit 2
+    fi
 fi
 # CI-only component checks exercise synthetic console/PCM fixtures, not target evidence.
 if [[ "$MODE" == "ci" ]]; then
