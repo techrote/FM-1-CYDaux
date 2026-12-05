@@ -252,7 +252,7 @@ def server_for(backend, port=0):
 def serve(port=8781, no_open=False):
     if not sys.platform.startswith('linux'):
         raise RuntimeError('Actual Ecophon is a Linux source-build mode; use native Studio on Windows')
-    out = ROOT / 'ecophon-tcp-results' / 'studio-takes'
+    out = ROOT / 'ecophon-owner-results' / 'studio-takes'
     out.mkdir(parents=True, exist_ok=True)
     takes = Path(tempfile.mkdtemp(prefix='session-', dir=out)).resolve()
     backend = Backend(['bash', str(ROOT / 'tools/ecophon_tcp_target_ci.sh'), '--interactive', str(takes)], takes)
