@@ -74,6 +74,7 @@ class AuditionGate:
             if not edit['connected'] and edit['notice'].startswith('REFUSED intervention outcome unknown:'):
                 return b.snapshot()
             b.notice = 'Manual edit outcome uncorrelated; disconnect and reconnect explicitly'
+            b.retirement = b.notice
             raise RuntimeError('Manual edit not correlated; no replay or automatic reconnect')
 
     def _audition(self, gesture):
@@ -94,6 +95,8 @@ class AuditionGate:
                 self.generation, self.receipt = None, None
                 b.receipt = ''
                 b.notice = 'Audition edit outcome uncorrelated; disconnect and reconnect explicitly'
+                if not (not edit['connected'] and edit['notice'].startswith('REFUSED intervention outcome unknown:')):
+                    b.retirement = b.notice
                 raise RuntimeError('Audition edit not correlated; no capture, replay or automatic reconnect')
             b.receipt = f'RECEIPT {gesture} generation={generation} ticket={ticket} {receipt[3]} acknowledged'
         capture = b._command('capture 500')

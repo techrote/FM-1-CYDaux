@@ -49,8 +49,8 @@ for line in sys.stdin:
 '''
 
 
-def run(root, mock, mode):
-    takes=root/mode; takes.mkdir()
+def run(root, mock, mode, manual=False):
+    takes=root/(mode + ('-manual' if manual else '')); takes.mkdir()
     backend=Backend([sys.executable,str(mock),str(takes),mode],takes,timeout=3)
     server=server_for(backend)
     worker=threading.Thread(target=server.serve_forever,daemon=True); worker.start()
@@ -82,18 +82,24 @@ def run(root, mock, mode):
             time.sleep(.01)
         send('audition rain',409); send('play'); send('connect')
         if mode!='ok':
-            send('audition rain',409)
+            send('rain' if manual else 'audition rain',409)
             s=state(); assert not s['receipt'],('uncorrelated receipt displayed',s)
-            assert not s['audition_available'] and not s['takes']
-            before=commands(); send('audition dry',409); assert commands()==before
+            assert not s['manual_available'] and not s['audition_available'] and not s['takes']
+            before=commands(); send('dry',409); send('audition dry',409); assert commands()==before
             assert before.count('rain')==1 and 'capture 500' not in before
-            send('disconnect'); send('connect'); audition('rain','RAIN APPLIED')
+            s=send('capture 100'); assert s['takes'][-1]['nonzero']==8820
+            assert 'uncorrelated' in s['retirement'], ('unresolved intervention warning lost',s)
+            send('disconnect'); send('connect'); s=audition('rain','RAIN APPLIED')
+            assert 'uncorrelated' in s['retirement']
         else:
+            if manual:
+                assert 'ticket=1 APPLIED' in send('rain')['receipt']
+                assert 'ticket=2 UNCHANGED' in send('dry')['receipt']
             audition('rain','RAIN APPLIED'); audition('dry','DRY UNCHANGED')
             assert commands().count('capture 500')==2
             send('disconnect'); send('audition dry',409); send('connect'); audition('rain','RAIN APPLIED')
             send('home'); s=send('capture 100'); assert s['takes'][-1]['nonzero']==0
-        print('HTTP',mode,'PASS',flush=True)
+        print('HTTP',mode,'manual' if manual else 'compound','PASS',flush=True)
     finally:
         server.shutdown();server.server_close();worker.join(5);backend.close()
 
@@ -101,4 +107,5 @@ def run(root, mock, mode):
 if __name__=='__main__':
     with tempfile.TemporaryDirectory(prefix='studio audition http ') as d:
         root=Path(d);mock=root/'mock.py';mock.write_text(MOCK)
-        for mode in ('ok','stale','wrong-status'): run(root,mock,mode)
+        for manual in (False,True):
+            for mode in ('ok','stale','wrong-status'): run(root,mock,mode,manual)
