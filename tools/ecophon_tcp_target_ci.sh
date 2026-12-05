@@ -3,7 +3,7 @@
 set -euo pipefail
 MODE="${1:-ci}"
 OWNER_TAKES="${2:-}"
-case "$MODE" in ci|--interactive) ;; *) echo "usage: $0 [--interactive]" >&2; exit 2;; esac
+case "$MODE" in ci|--interactive) ;; *) echo "usage: $0 [--interactive [takes-directory]]" >&2; exit 2;; esac
 export LC_ALL=C
 CYD_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET=4a3586a805dd0486046ea79458a5de2bae781d24
@@ -16,8 +16,26 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 RES="$CYD_ROOT/ecophon-tcp-results"
 mkdir -p "$RES"
+if [[ "$MODE" == "--interactive" ]]; then
+    if [[ -n "$OWNER_TAKES" ]]; then
+        # Resolve caller-relative paths before the build changes directory.
+        mkdir -p -- "$OWNER_TAKES"
+        RES=$(cd -- "$OWNER_TAKES" && pwd -P)
+    else
+        RES=$(mktemp -d "$RES/owner-takes.XXXXXX")
+    fi
+    # Never overwrite an earlier audition or its provenance. The permanent
+    # marker also arbitrates simultaneous launches targeting the same directory.
+    existing=$(find "$RES" -mindepth 1 -maxdepth 1 -print -quit)
+    if [[ -n "$existing" ]] || ! mkdir -- "$RES/.cydaux-session"; then
+        echo "Interactive takes directory must be new or empty: $RES" >&2
+        exit 2
+    fi
+    printf 'Takes: %s\n' "$RES"
+fi
 # CI-only component checks exercise synthetic console/PCM fixtures, not target evidence.
 if [[ "$MODE" == "ci" ]]; then
+    timeout 60 python3 "$CYD_ROOT/tools/test_ecophon_session_paths.py" 2>&1 | tee "$RES/session-paths-component.txt"
     timeout 60 python3 "$CYD_ROOT/tools/test_retirement_check.py" 2>&1 | tee "$RES/retirement-verifier-component.txt"
     timeout 60 python3 "$CYD_ROOT/tools/test_studio_retirement.py" 2>&1 | tee "$RES/studio-retirement-component.txt"
     timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_gui_retirement.py" 2>&1 | tee "$RES/gui-retirement-component.txt"
@@ -105,7 +123,7 @@ MANIFEST
 cargo build --release --offline --manifest-path "$TMP/harness/Cargo.toml"
 BIN="$TMP/harness/target/release/ecophon-cyd-usb"
 if [[ "$MODE" == "--interactive" ]]; then
-    "$BIN" "$TMP/ecophon.xip.bin" "${OWNER_TAKES:-$RES/owner-takes}" --interactive
+    "$BIN" "$TMP/ecophon.xip.bin" "$RES" --interactive
 else
     timeout 600 "$BIN" "$TMP/ecophon.xip.bin" "$RES" | tee "$RES/paired-virtual-usb.txt"
     printf '%s\n' play dry connect rain 'capture 100' status dry 'capture 100' 'capture 1000' 'capture 300' status rain connect rain 'capture 100' home 'capture 100' quit |
