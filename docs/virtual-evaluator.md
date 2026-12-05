@@ -13,6 +13,7 @@ companion endpoint. These are complementary software evidence classes.
 | **Companion Studio: native engine** | Shared CYDaux controller/UI, CY1 session and original portable C sound engines compiled for the computer | Browser touchscreen, Space note, gated XY, presets, local sequence and actual PCM playback. Primary playable evaluator. No FM-1 CPU or radio emulation. |
 | **Companion Studio: demo/mock** | Shared controller/UI and explicitly simulated legacy connection feedback | Preserved Melodee, SLOOP, Skiff and X0X interface/protocol evaluation. These mock profiles produce no instrument audio. |
 | **VIBEWARE target qualification** | Actual pi32v2 Xenoresonator/Dinghy raw-XIP firmware under the pinned `fm1-emu` CPU, SoC and USB host model | Scripted USB identity, parameters, presets, notes, telemetry, PCM, panic and reconnect. This is currently a qualification harness, not a selectable Studio audio backend. |
+| **Companion Studio: actual Ecophon (opt-in)** | Exact frozen #158 FM-1 target instructions and authenticated TCP/USB pairing; Linux full source checkout only | Step-clock PLAY/HOME, explicit CONNECT/DISCONNECT, acknowledged DRY/RAIN and finite WAV auditions; no live telemetry or continuous streaming. See [actual desktop/browser guide](ECOPHON-DESKTOP.md). |
 | **Physical FM-1 and CYD** | Real boards, touchscreen, radio/USB and audio output | Pending owner acceptance. Software receipts do not establish physical latency, touch accuracy, heap/stack margins or acoustic output. |
 
 ## First sound
@@ -63,6 +64,21 @@ records finite nonzero PCM delivered to Web Audio, actual touch/state changes,
 note release, sequence operation and bounded scheduling. Headless execution
 does not establish subjective listening or sound from a physical speaker.
 Recordings and videos come from actual engine PCM and shared-renderer frames.
+
+## Actual Ecophon: distinct Linux source-built route
+
+From the full exact #54 checkout (`b33f360886ac7c0c177d7364a229fb6d842ae6a6`) with the pinned build prerequisites:
+
+```sh
+python3 simulator/run.py --actual-ecophon
+```
+
+The launcher authenticates the frozen #158 target tree and XIP before enabling
+controls. Start PLAY, CONNECT, choose RAIN or DRY + 500 ms audition, then play
+its verified WAV. DISCONNECT retires the session; CONNECT explicitly before any
+new edit. HOME and a 100 ms capture should produce silence. The default native
+launcher and extracted Windows package do not provide this actual paired route.
+See the [owner console](ECOPHON-OWNER-CONSOLE.md) and [QA144 independent scoped acceptance](https://github.com/techrote/FM-1-VIBEWARE/issues/9#issuecomment-7436772248).
 
 ## Reproduce actual FM-1 target execution
 
