@@ -19,6 +19,7 @@ import wave
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+from ecophon_studio_audition import AuditionGate, AUDITIONS
 
 COMMANDS = ('play', 'home', 'connect', 'disconnect', 'dry', 'rain',
             'capture 100', 'capture 500', 'capture 1000')
@@ -38,7 +39,9 @@ class Backend:
         self.status = 'Starting pinned virtual target'
         self.receipt = ''
         self.notice = ''
+        self.retirement = ''  # historical; reconnect cannot adjudicate an abandoned edit
         self.files = {}
+        self.gate = AuditionGate(self)
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, encoding='utf-8',
                                   errors='replace', bufsize=1, start_new_session=True)
@@ -49,12 +52,15 @@ class Backend:
         with self.cv:
             return dict(ready=self.ready, connected=self.connected, pending=self.pending,
                         closed=self.closed, remaining=self.remaining, status=self.status,
-                        receipt=self.receipt, notice=self.notice,
-                        takes=[dict(name=n, values=v, nonzero=z) for n, (_, v, z) in self.files.items()])
+                        receipt=self.receipt, notice=self.notice, retirement=self.retirement,
+                        manual_available=self.gate.manual_available(),
+                        audition_available=self.gate.available(),
+                        takes=[dict(name=n, values=v, nonzero=z, label=self.gate.labels.get(n, '')) for n, (_, v, z) in self.files.items()])
 
     def fail(self, reason):
         self.ready = self.connected = self.pending = False
         self.closed = True
+        self.receipt = ''
         self.status = reason
         self.cv.notify_all()
 
@@ -72,6 +78,7 @@ class Backend:
                     self.fail('Target exited; no live state; no automatic replay')
 
     def consume(self, line):
+        self.gate.observe(line)
         if line.startswith('COMMANDS '):
             self.ready = True
             self.status = 'Ready; connect explicitly'
@@ -82,13 +89,20 @@ class Backend:
             self.connected = False
             self.receipt = ''
         elif RECEIPT.fullmatch(line):
-            self.receipt = line
+            # The command owner publishes only after matching terminal STATUS.
+            if self.gate.receipt is None:
+                self.receipt = ''
+                self.notice = 'Uncorrelated receipt; disconnect and reconnect explicitly'
         elif line.startswith('STATUS ') and self.pending:
             self.connected = line.startswith('STATUS ready=true')
+            if not self.connected:
+                self.receipt = ''
             self.pending = False
             self.status = line
         elif line.startswith('REFUSED '):
             self.notice = line
+            if line.startswith(('REFUSED intervention outcome unknown:', 'REFUSED discovery retired:')):
+                self.retirement = line
         elif (match := CAPTURE.fullmatch(line)):
             name, count, nonzero = match.groups()
             count, nonzero = int(count), int(nonzero)
@@ -110,6 +124,9 @@ class Backend:
                 self.notice = 'Capture failed verification'
 
     def command(self, cmd):
+        return self.gate.execute(cmd)
+
+    def _command(self, cmd):
         with self.cv:
             if cmd not in COMMANDS:
                 raise ValueError('Unsupported command')
@@ -160,10 +177,10 @@ class Backend:
 
 PAGE = '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Companion Studio | Ecophon</title>
 <style>body{font:16px system-ui;background:#15202b;color:#e5eaf0;max-width:760px;margin:2rem auto;padding:1rem}button{font:inherit;padding:.8rem;margin:.2rem;border-radius:.4rem}button:disabled{opacity:.45}section{background:#233444;padding:1rem;margin:1rem 0;border-radius:.6rem}small{color:#bac7cf}audio{max-width:100%;display:block;margin:.6rem 0}</style>
-<h1>Companion Studio / Ecophon</h1><p>Actual virtual FM-1 · step-clock audition · no live telemetry, continuous streaming or physical route.</p><section><p id="status">Starting…</p><p id="receipt"></p><p id="notice" role="status"></p><small id="budget"></small></section><section id="controls"></section><section><h2>Verified target takes</h2><div id="takes"></div></section><small>Close this server with Ctrl+C. Relaunch the standard Studio without --actual-ecophon to use native instruments.</small>
-<script>const token='TOKEN', commands=COMMANDS;let busy=false,state=null,epoch=0;const buttons=new Map(),listed=new Set();const el=id=>document.getElementById(id);
-for(const cmd of commands){const b=document.createElement('button');b.textContent=cmd.toUpperCase();b.disabled=true;b.onclick=()=>send(cmd);el('controls').append(b);buttons.set(cmd,b)}
-function render(s){state=s;el('status').textContent=s.status;el('receipt').textContent=s.receipt?'Historical receipt: '+s.receipt:'No acknowledged receipt in this session';el('notice').textContent=s.notice;el('budget').textContent=s.remaining+' actions remaining';for(const [c,b] of buttons)b.disabled=busy||!s.ready||s.pending||s.closed||!s.remaining||(['dry','rain'].includes(c)&&!s.connected);for(const t of s.takes){if(listed.has(t.name))continue;listed.add(t.name);const p=document.createElement('p');p.textContent=t.name+' · '+(t.values/88200).toFixed(3)+' s · '+t.nonzero+'/'+t.values+' nonzero';const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/takes/'+t.name;el('takes').append(p,a)}}
+<h1>Companion Studio / Ecophon</h1><p>Actual virtual FM-1 · step-clock audition · no live telemetry, continuous streaming or physical route.</p><section><p id="status">Starting…</p><p id="receipt"></p><p id="notice" role="status"></p><p id="retirement"></p><small id="budget"></small></section><section id="controls"></section><section><h2>Verified target takes</h2><div id="takes"></div></section><small>Close this server with Ctrl+C. Relaunch the standard Studio without --actual-ecophon to use native instruments.</small>
+<script>const token='TOKEN', commands=COMMANDS;let busy=false,state=null,epoch=0;const buttons=new Map(),listed=new Map();const el=id=>document.getElementById(id);
+for(const cmd of commands){const b=document.createElement('button');b.textContent=cmd.startsWith('audition ')?cmd.split(' ')[1].toUpperCase()+' + 500 ms audition':cmd.toUpperCase();b.disabled=true;b.onclick=()=>send(cmd);el('controls').append(b);buttons.set(cmd,b)}
+function render(s){state=s;el('status').textContent=s.status;el('receipt').textContent=s.receipt?'Historical receipt: '+s.receipt:'No acknowledged receipt in this session';el('notice').textContent=s.notice;el('retirement').textContent=s.retirement&&s.retirement!==s.notice?'Last session retirement: '+s.retirement:'';el('budget').textContent=s.remaining+' actions remaining';for(const [c,b] of buttons)b.disabled=busy||!s.ready||s.pending||s.closed||!s.remaining||(['dry','rain'].includes(c)&&!s.manual_available)||(c.startsWith('audition ')&&!s.audition_available);for(const t of s.takes){const label=t.name+' · '+(t.values/88200).toFixed(3)+' s · '+t.nonzero+'/'+t.values+' nonzero'+(t.label?' · '+t.label:'');if(listed.has(t.name)){listed.get(t.name).textContent=label;continue}const p=document.createElement('p');p.textContent=label;listed.set(t.name,p);const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/takes/'+t.name;el('takes').append(p,a)}}
 async function refresh(){if(busy)return;const e0=++epoch;try{const r=await fetch('/state',{cache:'no-store'});if(!r.ok)throw Error('State unavailable');const s=await r.json();if(!busy&&e0===epoch)render(s)}catch(e){if(!busy&&e0===epoch){for(const b of buttons.values())b.disabled=true;el('notice').textContent=e.message}}}
 async function send(cmd){if(busy)return;busy=true;++epoch;render(state);let error='';try{const r=await fetch('/command',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':token},body:JSON.stringify({command:cmd})});const s=await r.json();if(!r.ok)throw Error(s.error);render(s)}catch(e){error=e.message}finally{busy=false;await refresh();if(error)el('notice').textContent=error}}
 refresh();setInterval(refresh,750);</script></html>'''
@@ -171,7 +188,7 @@ refresh();setInterval(refresh,750);</script></html>'''
 
 def server_for(backend, port=0):
     token = secrets.token_hex(24)
-    page = PAGE.replace('TOKEN', token).replace('COMMANDS', json.dumps(COMMANDS)).encode()
+    page = PAGE.replace('TOKEN', token).replace('COMMANDS', json.dumps(COMMANDS + AUDITIONS)).encode()
     class Handler(BaseHTTPRequestHandler):
         def allowed(self):
             return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'

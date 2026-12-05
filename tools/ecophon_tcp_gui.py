@@ -19,6 +19,10 @@ import webbrowser
 COMMANDS = ('play', 'home', 'connect', 'disconnect', 'dry', 'rain', 'capture 100', 'capture 500', 'capture 1000')
 CAPTURE = re.compile(r'CAPTURE (take-\d{3}\.wav) values=(\d+) nonzero=(\d+)')
 
+RECEIPT = re.compile(r'RECEIPT (rain|dry) generation=(\d+) ticket=(\d+) (APPLIED|UNCHANGED) acknowledged')
+READY = re.compile(r'LINK ready generation=(\d+)')
+ACK_STATUS = re.compile(r'STATUS ready=true idle=true last_ack=true ticket=(\d+) outcome=(\d+) \(historical receipt; not live telemetry\)')
+
 class Desktop:
     def __init__(self, root, argv, takes):
         self.root, self.takes = root, Path(takes)
@@ -27,17 +31,23 @@ class Desktop:
                                   stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
         self.ready = self.connected = self.pending = self.closed = False
         self.closing = None
+        self.failed = False
+        self.command_timeout = 120.0
+        self.command_deadline = None
         self.remaining = 120
         self.files = {}
+        self.generation, self.last_ticket = None, 0
+        self.audition = None
         self.receipt = tk.StringVar(value='No acknowledged receipt')
         self.status = tk.StringVar(value='Starting virtual target')
         self.notice = tk.StringVar(value='')
+        self.retirement = tk.StringVar(value='')  # historical unknown outcome, not a current receipt
         root.title('CYDaux | Ecophon virtual performance')
-        root.geometry('740x510')
+        root.geometry('740x630')
         f = ttk.Frame(root, padding=16); f.pack(fill='both', expand=True)
         ttk.Label(f, text='ECOPHON / Virtual performance', font=('TkDefaultFont', 18, 'bold')).pack(anchor='w')
         ttk.Label(f, text='Step-clock • historical receipts only • no physical route').pack(anchor='w')
-        for var in (self.status, self.receipt, self.notice):
+        for var in (self.status, self.receipt, self.notice, self.retirement):
             ttk.Label(f, textvariable=var, wraplength=690).pack(anchor='w', pady=4)
         controls = ttk.Frame(f); controls.pack(fill='x')
         self.buttons = {}
@@ -45,6 +55,11 @@ class Desktop:
             b = ttk.Button(controls, text=cmd.upper(), command=lambda c=cmd: self.send(c))
             b.grid(row=i//3, column=i%3, sticky='ew', padx=3, pady=3)
             self.buttons[cmd] = b
+        for i, gesture in enumerate(('rain', 'dry')):
+            b = ttk.Button(controls, text=f'{gesture.upper()} + 500 ms audition',
+                           command=lambda g=gesture: self.start_audition(g))
+            b.grid(row=3, column=i, sticky='ew', padx=3, pady=3)
+            self.buttons['audition ' + gesture] = b
         for i in range(3): controls.columnconfigure(i, weight=1)
         self.listbox = tk.Listbox(f, height=6); self.listbox.pack(fill='x', pady=8)
         ttk.Button(f, text='Open selected WAV', command=self.open_take).pack(anchor='w')
@@ -64,38 +79,132 @@ class Desktop:
         if cmd in ('rain', 'dry') and not self.connected:
             return False
         self.pending = True
+        self.command_deadline = time.monotonic() + self.command_timeout
         self.remaining -= 1
         self.notice.set('')
         try:
             self.p.stdin.write(cmd + '\nstatus\n'); self.p.stdin.flush()
         except (OSError, ValueError):
-            self.ready = False
-            self.notice.set('Command outcome unknown; no replay')
+            self.fail_command('Command write failed; outcome unknown; no replay; restart explicitly')
             return False
         return True
+
+    def start_audition(self, gesture):
+        # One explicit edit followed by one capture, never a mutation replay.
+        if (gesture not in ('rain', 'dry') or self.audition is not None or
+                self.generation is None or self.remaining < 2):
+            return False
+        self.audition = dict(gesture=gesture, generation=self.generation,
+                             ticket=self.last_ticket+1, phase='edit', ack=None,
+                             take=None, invalid=False)
+        if not self.send(gesture):
+            self.audition = None
+            return False
+        self.receipt.set('Waiting for correlated audition receipt')
+        return True
+
+    def finish_audition(self, status):
+        a = self.audition
+        if a is None:
+            return
+        match = ACK_STATUS.fullmatch(status)
+        correlated = (not a['invalid'] and a['ack'] is not None and
+                      self.connected and self.generation == a['generation'] and
+                      match is not None and int(match[1]) == a['ticket'] and
+                      int(match[2]) == (3 if a['ack'] == 'APPLIED' else 4))
+        if a['phase'] == 'edit' and correlated and self.closing is None:
+            a['phase'] = 'capture'
+            if self.send('capture 500'):
+                return
+        elif a['phase'] == 'capture' and correlated and a['take'] is not None:
+            name = a['take']
+            self.notice.set(f"{a['gesture'].upper()} {a['ack']} | {name} verified; step-clock audition")
+            index = list(self.files).index(name)
+            label = self.listbox.get(index)
+            self.listbox.delete(index)
+            self.listbox.insert(index, f"{label} | {a['gesture'].upper()} {a['ack']}")
+            self.listbox.selection_clear(0, 'end')
+            self.listbox.selection_set(index)
+            self.listbox.see(index)
+            self.audition = None
+            return
+        if a['phase'] == 'edit' and not correlated:
+            self.generation = None  # explicit disconnect/connect required before another audition
+            self.receipt.set('No correlated audition receipt')
+        self.audition = None
+        if not self.failed:
+            self.notice.set('Audition incomplete; no automatic edit replay or reconnect')
+
+    def fail_command(self, reason):
+        # A sent command cannot be undone. Retire this local evaluator rather
+        # than accept late records or replay a possibly applied intervention.
+        self.failed = True
+        self.audition = None
+        self.generation = None
+        self.ready = self.connected = self.pending = False
+        self.command_deadline = None
+        self.receipt.set('No acknowledged receipt')
+        previous = self.retirement.get()
+        self.retirement.set(f'{previous} | {reason}' if previous else reason)
+        self.status.set('Virtual target unavailable; restart explicitly')
+        try: os.killpg(self.p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
 
     def consume(self, line):
         if line is None:
             self.closed = True
+            self.audition = None
+            self.generation = None
+            if self.pending and self.closing is None:
+                self.fail_command('Target exited during command; outcome unknown; no replay; restart explicitly')
             self.ready = self.connected = self.pending = False
-            self.status.set('Target exited; no live state')
+            self.command_deadline = None
+            if not self.failed:
+                self.status.set('Target exited; no live state')
+            self.receipt.set('No acknowledged receipt')
+        elif self.failed or self.closed:
+            return  # queued records cannot revive a retired evaluator
         elif line.startswith('COMMANDS '):
             self.ready = True
             self.status.set('Ready; connect explicitly')
-        elif line.startswith('LINK ready generation='):
+        elif (m := READY.fullmatch(line)):
+            self.generation, self.last_ticket = int(m[1]), 0
+            if self.audition is not None: self.audition['invalid'] = True
             self.connected = True
             self.receipt.set('No acknowledged receipt in this generation')
         elif line.startswith(('LINK disconnected', 'LINK idle retirement')):
+            self.generation = None
+            if self.audition is not None: self.audition['invalid'] = True
             self.connected = False
             self.receipt.set('Session retired; previous receipts historical')
-        elif line.startswith('RECEIPT ') and line.endswith(' acknowledged'):
-            self.receipt.set(line)
+        elif (m := RECEIPT.fullmatch(line)):
+            fresh = (int(m[2]) == self.generation and int(m[3]) == self.last_ticket+1)
+            if fresh:
+                self.last_ticket = int(m[3])
+                self.receipt.set(line)
+            if self.audition is not None:
+                a = self.audition
+                if (a['phase'] == 'edit' and fresh and a['ack'] is None and
+                        (m[1], int(m[2]), int(m[3])) == (a['gesture'], a['generation'], a['ticket'])):
+                    a['ack'] = m[4]
+                else:
+                    a['invalid'] = True
         elif line.startswith('STATUS '):
             self.connected = line.startswith('STATUS ready=true')
+            if not self.connected:
+                self.generation = None
+                self.receipt.set('No acknowledged receipt')
             self.pending = False
+            self.command_deadline = None
             self.status.set(line)
+            self.finish_audition(line)
         elif line.startswith('REFUSED '):
-            self.notice.set(line)
+            if self.audition is not None: self.audition['invalid'] = True
+            if line.startswith(('REFUSED intervention outcome unknown:', 'REFUSED discovery retired:')):
+                self.retirement.set(line)
+                self.notice.set('')
+            else:
+                self.notice.set(line)
         elif (m := CAPTURE.fullmatch(line)):
             name, count, nonzero = m.groups(); count, nonzero = int(count), int(nonzero)
             path = self.takes / name
@@ -109,9 +218,17 @@ class Desktop:
                 if len(data) != count*2 or sum(v != 0 for (v,) in struct.iter_unpack('<h', data)) != nonzero:
                     raise ValueError('invalid PCM')
                 self.files[name] = (path, count, nonzero)
-                self.listbox.insert('end', f'{name} | {count/88200:.3f} s | {nonzero}/{count} nonzero')
+                label = f'{name} | {count/88200:.3f} s | {nonzero}/{count} nonzero'
+                if self.audition is not None:
+                    a = self.audition
+                    if a['phase'] == 'capture' and a['take'] is None and not a['invalid']:
+                        a['take'] = name
+                    else:
+                        a['invalid'] = True
+                self.listbox.insert('end', label)
             except (OSError, EOFError, ValueError, wave.Error):
                 self.notice.set('Capture failed verification')
+                if self.audition is not None: self.audition['invalid'] = True
 
     def open_take(self):
         if selected := self.listbox.curselection():
@@ -122,19 +239,27 @@ class Desktop:
         if self.closing is not None:
             return
         self.closing = time.monotonic()
+        self.audition = None
         self.ready = False
         try:
-            self.p.stdin.write('quit\n'); self.p.stdin.flush(); self.p.stdin.close()
+            if not self.failed:
+                self.p.stdin.write('quit\n'); self.p.stdin.flush()
+            self.p.stdin.close()
         except (OSError, ValueError):
             pass
 
     def poll(self):
+        if (self.pending and self.closing is None and self.command_deadline is not None
+                and time.monotonic() >= self.command_deadline):
+            self.fail_command('Command timed out; outcome unknown; no replay; restart explicitly')
         for _ in range(100):
             try: self.consume(self.events.get_nowait())
             except queue.Empty: break
         for cmd, button in self.buttons.items():
             enabled = self.ready and not self.pending and not self.closed and self.closing is None and self.remaining
             if cmd in ('dry', 'rain'): enabled = enabled and self.connected
+            if cmd.startswith('audition '):
+                enabled = enabled and self.connected and self.generation is not None and self.remaining >= 2
             button.configure(state='normal' if enabled else 'disabled')
         if self.closing is not None:
             if self.p.poll() is not None and self.closed:
@@ -171,11 +296,19 @@ def smoke(root, desktop):
     action('connect'); action('rain')
     assert 'rain generation=2 ticket=1 APPLIED acknowledged' in desktop.receipt.get()
     action('capture 100'); assert list(desktop.files.values())[-1][2] > 0
+    # Qualify the new button on the same actual virtual target, without another build.
+    action('audition dry')
+    receipt = RECEIPT.fullmatch(desktop.receipt.get())
+    assert receipt and receipt.groups()[:3] == ('dry', '2', '2')
+    assert desktop.listbox.get(3).endswith('DRY ' + receipt[4])
+    assert desktop.listbox.curselection() == (3,)
+    assert list(desktop.files.values())[-1][2] > 0
+    print('GUI AUDITION PASS: correlated DRY edit and verified 500 ms capture')
     action('home'); action('capture 100'); assert list(desktop.files.values())[-1][2] == 0
-    assert len(desktop.files) == 4
+    assert len(desktop.files) == 5
     desktop.close(); until(lambda: desktop.closed)
     assert desktop.p.wait(timeout=5) == 0
-    print('GUI PASS: shared console commands, 3 acknowledged edits, reconnect, 4 verified WAVs, HOME silence')
+    print('GUI PASS: shared console commands, 4 acknowledged edits, reconnect, 5 verified WAVs, HOME silence')
 
 
 def main():

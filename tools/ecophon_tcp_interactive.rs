@@ -35,7 +35,24 @@ fn capture(m:&mut Machine, ms:u64, out:&Path, index:usize) {
     f.flush().unwrap();
     println!("CAPTURE {name} values={} nonzero={}",p.len(),p.iter().filter(|s|**s!=0).count());
 }
-pub(super) fn run(m:&mut Machine,out:&Path) {
+// Qualification-only cable cycle using the exact virtual USB API already
+// witnessed by PLATFORM. Keep the companion session open to test rejection
+// of its obsolete intervention. No physical operation or target RAM edits.
+fn reset_before_submission(m:&mut Machine) {
+    let start=now(m);
+    m.soc.usb.cable=false;advance(m,10);
+    assert!(m.soc.usb.product().is_none(),"virtual cable detach not observed");
+    m.soc.usb_plug();
+    for _ in 0..80 {
+        if m.soc.usb.product().is_some(){break;}
+        advance(m,10);
+    }
+    assert!(m.soc.usb.product().is_some(),"virtual USB re-enumeration failed");
+    let elapsed=now(m).wrapping_sub(start);
+    assert!(elapsed<1000,"virtual reset took too long for scoped retirement witness");
+    println!("WITNESS actual virtual cable reset ms={elapsed}");
+}
+pub(super) fn run(m:&mut Machine,out:&Path,retirement_smoke:bool) {
     fs::create_dir_all(out).unwrap();
     let mut relay=Relay::new();
     let (mut active,mut dropped)=(false,None);
@@ -66,13 +83,22 @@ pub(super) fn run(m:&mut Machine,out:&Path) {
                     generation+=1;
                     ticket=0;
                     relay.control("OPEN",now(m),"OPEN");
+                    // OPEN owns the relay even if capability discovery retires.
+                    active=true;
                     assert_eq!(unsafe{pair_touch_open(generation,80+generation,now(m))},1);
                     let mut prior=None;
-                    assert!(pump(m,&mut relay,generation,&mut busy,&mut prior).is_some());
-                    assert_eq!(flags(),7);
-                    active=true;
-                    last_activity=now(m);
-                    println!("LINK ready generation={generation}");
+                    match pump_checked(m,&mut relay,generation,&mut busy,&mut prior) {
+                        Ok(Some(_)) => {
+                            assert_eq!(flags(),7);
+                            last_activity=now(m);
+                            println!("LINK ready generation={generation}");
+                        }
+                        Err(reason) => {
+                            drop_link(m,&mut relay,&mut active,&mut dropped);
+                            println!("REFUSED discovery retired: {reason}; connect explicitly");
+                        }
+                        Ok(None) => panic!("expected discovery request"),
+                    }
                 }
             }
             ["disconnect"] => drop_link(m,&mut relay,&mut active,&mut dropped),
@@ -86,12 +112,27 @@ pub(super) fn run(m:&mut Machine,out:&Path) {
                 if !active {println!("REFUSED disconnected; connect first");}
                 else {
                     ticket+=1;
+                    // The smoke script makes one RAIN edit, captures PCM, then
+                    // requests DRY. Normal owner mode never executes this hook.
+                    if retirement_smoke && generation==1 && ticket==2 {
+                        assert_eq!(words[0],"dry","expected scoped second intervention");
+                        reset_before_submission(m);
+                        assert!(now(m).wrapping_sub(last_activity)<1100,
+                                "reset witness must precede companion idle retirement");
+                    }
                     let x=if words[0]=="dry" {80} else {200};
-                    transact(m,&mut relay,generation,x,ticket,&mut busy);
-                    last_activity=now(m);
-                    let outcome=unsafe{pair_outcome()};
-                    let label=if outcome==3 {"APPLIED"} else {"UNCHANGED"};
-                    println!("RECEIPT {} generation={generation} ticket={ticket} {label} acknowledged",words[0]);
+                    match transact_checked(m,&mut relay,generation,x,ticket,&mut busy) {
+                        Ok(_) => {
+                            last_activity=now(m);
+                            let outcome=unsafe{pair_outcome()};
+                            let label=if outcome==3 {"APPLIED"} else {"UNCHANGED"};
+                            println!("RECEIPT {} generation={generation} ticket={ticket} {label} acknowledged",words[0]);
+                        }
+                        Err(reason) => {
+                            drop_link(m,&mut relay,&mut active,&mut dropped);
+                            println!("REFUSED intervention outcome unknown: {reason}; no replay; connect explicitly");
+                        }
+                    }
                 }
             }
             ["status"] => {

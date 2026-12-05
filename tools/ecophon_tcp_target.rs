@@ -56,11 +56,11 @@ fn press(m:&mut Machine,name:&str) {
     m.soc.periph.apply(&Action::Key{id,down:false});advance(m,80);
 }
 fn flags()->u32 {unsafe{pair_flags()}}
-fn pump(m:&mut Machine,relay:&mut Relay,generation:u32,busy:&mut usize,prior:&mut Option<Vec<u8>>)->Option<Vec<u8>> {
+fn pump_checked(m:&mut Machine,relay:&mut Relay,generation:u32,busy:&mut usize,prior:&mut Option<Vec<u8>>)->Result<Option<Vec<u8>>, &'static str> {
     let mut request=[0u8;63];
     let n=unsafe{pair_pump(now(m),request.as_mut_ptr(),request.len())};
-    assert!(n>=0,"companion unexpectedly retired");
-    if n==0{return None;}
+    if n<0 {return Err("companion retired");}
+    if n==0{return Ok(None);}
     let b=&request[..n as usize];
     if let Some(old)=prior.take(){assert_eq!(b[6],5);assert_eq!(&b[14..b.len()-1],&old[..]);}
     assert!(m.soc.usb.midi_take().is_empty(),"unsolicited response");
@@ -76,11 +76,17 @@ fn pump(m:&mut Machine,relay:&mut Relay,generation:u32,busy:&mut usize,prior:&mu
         let r=relay.bytes("REPLY",now(m),&r,"RX");
         assert_eq!(&r[7..13],&b[7..13]);
         assert_eq!(unsafe{pair_receive(generation,r.as_ptr(),r.len(),now(m))},1);
+        if flags()&1==0 {return Err("correlated session retirement");}
         if r[6]==13&&r[19]==1{*busy+=1;*prior=Some(b[14..b.len()-1].to_vec());}
         if (r[6]==13||r[6]==15)&&r[19]==2{assert_eq!(unsafe{pair_ticket()},0,"QUEUED is not applied");}
-        return Some(r);
+        return Ok(Some(r));
     }
     panic!("no actual USB reply");
+}
+// The original qualification path remains fail-fast; only the interactive owner
+// consumer handles explicit link retirement as a recoverable command outcome.
+fn pump(m:&mut Machine,relay:&mut Relay,generation:u32,busy:&mut usize,prior:&mut Option<Vec<u8>>)->Option<Vec<u8>> {
+    pump_checked(m,relay,generation,busy,prior).expect("companion unexpectedly retired")
 }
 fn pcm(m:&mut Machine,ms:u64,sounding:bool,path:&Path) {
     let start=m.soc.periph.audio.len();advance(m,ms);
@@ -89,14 +95,14 @@ fn pcm(m:&mut Machine,ms:u64,sounding:bool,path:&Path) {
     let mut f=fs::File::create(path).unwrap();for &sample in p{f.write_all(&sample.to_le_bytes()).unwrap();}
     println!("PCM file={} values={} nonzero={nonzero}",path.display(),p.len());
 }
-fn transact(m:&mut Machine,relay:&mut Relay,g:u32,x:i32,ticket:u32,busy:&mut usize)->Vec<u8>{
+fn transact_checked(m:&mut Machine,relay:&mut Relay,g:u32,x:i32,ticket:u32,busy:&mut usize)->Result<Vec<u8>, &'static str>{
     assert_eq!(unsafe{pair_touch(0,x,220,g,now(m))},0);
     assert_eq!(unsafe{pair_touch(2,x,220,g,now(m))},1);
     assert_eq!(unsafe{pair_touch(0,x,220,g,now(m))},0);
     assert_eq!(unsafe{pair_touch(2,x,220,g,now(m))},0); // no queued gesture while busy
     assert_eq!(unsafe{pair_ticket()},0);let mut prior=None;let mut ack=None;
     for _ in 0..40 {
-        if let Some(r)=pump(m,relay,g,busy,&mut prior){
+        if let Some(r)=pump_checked(m,relay,g,busy,&mut prior)?{
             if r[6]==17{ack=Some(r);break;}
             if unsafe{pair_ticket()}!=0 {
                 assert_eq!(unsafe{pair_ticket()},ticket);assert_eq!(flags()&8,0);
@@ -107,17 +113,20 @@ fn transact(m:&mut Machine,relay:&mut Relay,g:u32,x:i32,ticket:u32,busy:&mut usi
         advance(m,20);
     }
     assert!(prior.is_none());assert_eq!(flags(),15);assert_eq!(unsafe{pair_ticket()},ticket);
-    ack.expect("terminal ACK")
+    Ok(ack.expect("terminal ACK"))
+}
+fn transact(m:&mut Machine,relay:&mut Relay,g:u32,x:i32,ticket:u32,busy:&mut usize)->Vec<u8>{
+    transact_checked(m,relay,g,x,ticket,busy).expect("companion unexpectedly retired")
 }
 fn main(){
     let args:Vec<String>=std::env::args().collect();
-    assert!(args.len()==3 || (args.len()==4 && args[3]=="--interactive"));
+    assert!(args.len()==3 || (args.len()==4 && matches!(args[3].as_str(),"--interactive"|"--retirement-smoke")));
     let out=Path::new(&args[2]);
     let opts=Options{strict:false,jit:true,lcd_timed:true,..Options::default()};
     let mut m=Machine::from_image(fs::read(&args[1]).unwrap(),0x02000120,&opts);
     m.soc.usb_plug();m.soc.usb.audio_record(44100);advance(&mut m,1200);
     assert!(m.soc.usb.product().is_some());
-    if args.len()==4 { interactive::run(&mut m,out); return; }
+    if args.len()==4 { interactive::run(&mut m,out,args[3]=="--retirement-smoke"); return; }
     press(&mut m,"PLAY");
     pcm(&mut m,100,true,&out.join("lead-in.s16le"));
     let mut busy=0;let mut prior=None;
