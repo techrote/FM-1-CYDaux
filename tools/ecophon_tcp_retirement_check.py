@@ -12,7 +12,7 @@ import tempfile
 import wave
 
 COMMANDS = ('play', 'connect', 'rain', 'capture 100', 'dry', 'dry',
-            'connect', 'rain', 'capture 100', 'home', 'capture 100')
+            'connect', 'dry', 'capture 100', 'home', 'capture 100')
 WIRE = re.compile(r'(TX|RX) ms=(\d+) bytes=\[([0-9a-f, ]+)\]')
 
 def require(ok, reason):
@@ -54,7 +54,12 @@ def verify(log, out):
     require(not any(x.startswith('RECEIPT ') for x in b[4]), 'no invented receipt')
     require('REFUSED disconnected; connect first' in b[5] and not wire(b[5], 'TX') and not wire(b[5], 'RX'), 'no disconnected replay')
     require('LINK ready generation=2' in b[6], 'explicit fresh generation')
-    require('RECEIPT rain generation=2 ticket=1 APPLIED acknowledged' in b[7], 'fresh applied intervention')
+    require(not any(x.startswith('RECEIPT ') for x in b[6])
+            and not any(len(frame) > 6 and frame[6] == 5 for frame in wire(b[6], 'TX')),
+            'no automatic intervention on reconnect')
+    # RAIN already set the held habitat. A fresh RAIN can correctly be UNCHANGED.
+    # Explicitly submit DRY only after new discovery to prove a new application.
+    require('RECEIPT dry generation=2 ticket=1 APPLIED acknowledged' in b[7], 'fresh applied intervention')
     require('LOCAL HOME' in b[9], 'local HOME')
     for i, block in enumerate((b[3], b[8], b[10]), 1):
         name = f'take-{i:03}.wav'
