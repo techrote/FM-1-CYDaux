@@ -133,3 +133,23 @@ Source and complete development instructions:
 
 ### Ecophon (native-only habitat)
 Open Ecophon native habitat, enable sound, then tap START. Four patch resource bars and eight possible agent slots reflect actual local core state. XY maps fertility/pressure at 0–255; sharing is a separate slider. Freeze suppresses ecology interactions, not resource replenishment or PCM; STOP/Panic pauses model time. DRY and RAIN apply the existing Habitat Arc drought/recovery control triples immediately on a completed tap, without resetting the population or starting/stopping audio. They cancel an active arc and preserve Freeze; highlighted buttons describe the current control values, not a new preset or device receipt. Presets reset and stop. No FM-1 endpoint, device telemetry or physical qualification is implied.
+
+### Record a native performance take
+
+Enable sound and start the instrument first (tap START on the Chronomorph or
+Ecophon editor). In Native performance take, choose Record take, then perform.
+Stop recording seals the take without stopping sound. A change of engine or
+native audio generation, Panic, or loss of the audio clock also seals it.
+Save WAV and Save receipt export the same identified take. Clear take only
+after saving both files, or if you intentionally want to discard it. Closing
+Studio loses any unsaved take; recording is off by default and the one-take
+buffer is capped at 60 seconds of generated samples (not elapsed wall time).
+
+The WAV is actual mono signed 16-bit engine PCM before listening volume, not
+speaker/microphone capture, and may include generated blocks that never reached
+the speaker. The JSON receipt records the engine revision and generation,
+rate, frames, stop reason, PCM and WAV hashes and the startup launcher, UI and
+native executable fingerprints. Downloads do not clear the buffered take. Stop and Clear are bound to the
+selected take ID; an outdated browser tab cannot stop or erase a replacement
+take. Refresh the tab if Studio reports that the take changed.
+The actual virtual Ecophon backend retains its separate verified-target takes.

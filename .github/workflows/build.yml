@@ -68,6 +68,7 @@ jobs:
           node simulator/test_frontend.cjs ${{ matrix.binary }}
           node simulator/test_audio_player.cjs
           node simulator/test_audio_lifecycle.cjs
+          node simulator/test_native_take_ui.cjs
       - name: Host resource and audio-control stress measurement
         run: ./build/fm1-resource-probe${{ matrix.platform == 'windows' && '.exe' || '' }} > build/resource-measurements.json
       - name: Real browser, native PCM and audio scheduling

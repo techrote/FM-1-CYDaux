@@ -35,7 +35,11 @@ button,select{font:inherit}button,select,a{touch-action:manipulation}button,sele
 <section class="panel"><p class="eyebrow">Connection &amp; sound</p><label for="transport" class="mode-label">Simulation mode</label><select id="transport"><option value="demo">Local demo · no MIDI</option><option value="ble">Mock Bluetooth MIDI</option><option value="wifi">Mock Wi-Fi bridge</option><option value="native">Actual native audio engine</option></select><div class="buttons"><button id="connect">Connect</button><button id="disconnect">Disconnect</button></div><label class="check"><input id="echo" type="checkbox" checked>Mock feedback (mock modes only)</label><div id="notice" class="notice" role="status"></div>
 <div class="buttons"><button id="audioStart">Enable sound</button><button id="panic">Panic</button></div>
 <label class="check" for="volume">Listening level <input id="volume" type="range" min="0" max="100" value="60" style="width:105px"></label>
-<div id="audioStatus" class="small" role="status">Choose ZaaggenZ, Xenoresonator or Grimoire, then enable sound.</div></section>
+<div id="audioStatus" class="small" role="status">Choose ZaaggenZ, Xenoresonator or Grimoire, then enable sound.</div><p class="eyebrow" style="margin-top:12px">Native performance take</p>
+<div class="buttons"><button id="takeRecord" disabled>Record take</button><button id="takeDiscard" disabled>Clear take</button></div>
+<a id="takeDownload" download hidden>Save WAV</a> <a id="takeReceipt" download hidden>Save receipt</a>
+<p id="takeStatus" class="small" role="status">Enable sound and start playing before recording.</p>
+<p class="small">Raw mono engine PCM, before listening volume; not speaker or microphone audio. One take up to 60 seconds. Download the WAV and receipt before closing Studio.</p></section>
 <section class="panel"><p class="eyebrow">Current control bank</p><div id="values" class="values"></div><p class="small" style="margin-bottom:0">Unknown values stay blank until changed or received. “Sent” is a command; “Device” is returned state from a real connection. Mock replies stay “Demo”. “Native” is actual portable-engine readback on this computer.</p></section>
 </aside>
 </div>
@@ -48,7 +52,7 @@ button,select{font:inherit}button,select,a{touch-action:manipulation}button,sele
 const screen=document.getElementById("screen"),ctx=screen.getContext("2d");
 const profile=document.getElementById("profile"),transport=document.getElementById("transport");
 let state=null,revision=-1,imageSerial=0,queue=Promise.resolve(),activePointer=null,pendingMove=null,moveScheduled=false,spaceHeld=false;
-let lastPoll=false,errorTimer=null,queuedMoveBody=null,networkMoveQueued=false;
+let lastPoll=false,errorTimer=null,queuedMoveBody=null,networkMoveQueued=false,takeState=null,takeBusy=false;
 const pageNames=["play","mix","xy","link","sequence","presets"];
 const audioPlayer=new NativeAudioPlayer(control,stats=>{
  document.getElementById("audioStart").textContent=stats.running?"Stop sound":"Enable sound";
@@ -58,7 +62,32 @@ const audioPlayer=new NativeAudioPlayer(control,stats=>{
 function showError(error){const box=document.getElementById("error");box.textContent=String(error.message||error);box.style.display="block";clearTimeout(errorTimer);errorTimer=setTimeout(()=>box.style.display="none",7000);}
 async function request(path,body){const response=await fetch(path,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{});const data=await response.json();if(!response.ok||!data.ok)throw new Error(data.error||"Simulator request failed");return data;}
 function frame(){const serial=++imageSerial;const image=new Image();image.onload=()=>{if(serial===imageSerial){ctx.imageSmoothingEnabled=false;ctx.drawImage(image,0,0,320,240);}};image.src="/api/frame.png?v="+serial;}
+function updateTake(next){
+ if(!next)return;
+ if(takeState&&next.serial<takeState.serial)return;
+ takeState=next;
+ const record=document.getElementById("takeRecord"),discard=document.getElementById("takeDiscard"),save=document.getElementById("takeDownload"),status=document.getElementById("takeStatus");
+ record.textContent=next.active?"Stop recording":"Record take";
+ record.disabled=takeBusy||(!next.active&&!next.canRecord);
+ discard.disabled=takeBusy||!next.occupied||next.active;
+ save.hidden=next.active||next.frames===0;
+ const receipt=document.getElementById("takeReceipt");
+ receipt.hidden=save.hidden;
+ if(!save.hidden){save.href="/api/take.wav?id="+encodeURIComponent(next.id);receipt.href="/api/take.json?id="+encodeURIComponent(next.id);}
+ else{save.removeAttribute("href");receipt.removeAttribute("href");}
+ const duration=next.rate?(next.frames/next.rate).toFixed(1):"0.0";
+ status.textContent=next.active?"Recording · "+duration+" / "+next.maxSeconds+" s":next.occupied?next.reason+" · "+duration+" s"+(next.frames?" · Save WAV before clearing.":" · No samples captured; clear to retry."):next.canRecord?"Ready to record actual native engine PCM.":"Enable sound and start playing before recording.";
+}
+function takeAction(action){
+ if(takeBusy)return;
+ const id=action==="start"?null:takeState&&takeState.id;
+ takeBusy=true;updateTake(takeState);
+ queue=queue.then(()=>request("/api/take",{action,id})).then(result=>updateTake(result.take)).catch(showError).finally(()=>{takeBusy=false;updateTake(takeState);});
+}
+document.getElementById("takeRecord").addEventListener("click",()=>takeAction(takeState&&takeState.active?"stop":"start"));
+document.getElementById("takeDiscard").addEventListener("click",()=>{if(takeState&&(!takeState.frames||window.confirm("Clear this take? Save the WAV first if you want to keep it.")))takeAction("discard");});
 function update(next){
+ updateTake(next.take);
  if(next.revision<revision||(state&&state.chrono&&next.chrono&&next.chrono.revision<state.chrono.revision))return;
  const wasChrono=!!(state&&state.chrono&&state.chrono.active);
  const wasEco=!!(state&&state.eco&&state.eco.active);
