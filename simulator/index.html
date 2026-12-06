@@ -68,7 +68,7 @@ function updateTake(next){
  takeState=next;
  const record=document.getElementById("takeRecord"),discard=document.getElementById("takeDiscard"),save=document.getElementById("takeDownload"),status=document.getElementById("takeStatus");
  record.textContent=next.active?"Stop recording":"Record take";
- record.disabled=takeBusy||(!next.active&&!next.canRecord);
+ record.disabled=takeBusy||(!next.active&&(!next.canRecord||!next.startToken));
  discard.disabled=takeBusy||!next.occupied||next.active;
  save.hidden=next.active||next.frames===0;
  const receipt=document.getElementById("takeReceipt");
@@ -81,8 +81,13 @@ function updateTake(next){
 function takeAction(action){
  if(takeBusy)return;
  const id=action==="start"?null:takeState&&takeState.id;
+ const body={action,id};
+ if(action==="start"){
+  if(!takeState||!takeState.canRecord||!takeState.startToken)return;
+  body.startToken=takeState.startToken;
+ }
  takeBusy=true;updateTake(takeState);
- queue=queue.then(()=>request("/api/take",{action,id})).then(result=>updateTake(result.take)).catch(showError).finally(()=>{takeBusy=false;updateTake(takeState);});
+ queue=queue.then(()=>request("/api/take",body)).then(result=>updateTake(result.take)).catch(showError).finally(()=>{takeBusy=false;updateTake(takeState);});
 }
 document.getElementById("takeRecord").addEventListener("click",()=>takeAction(takeState&&takeState.active?"stop":"start"));
 document.getElementById("takeDiscard").addEventListener("click",()=>{if(takeState&&(!takeState.frames||window.confirm("Clear this take? Save the WAV first if you want to keep it.")))takeAction("discard");});

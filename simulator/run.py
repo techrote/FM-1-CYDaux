@@ -99,6 +99,9 @@ def png_from_ppm(ppm: bytes) -> bytes:
     ) + chunk(b"IDAT", zlib.compress(scanlines, 3)) + chunk(b"IEND", b"")
 
 
+_CURRENT_ENGINE_START = object()
+
+
 class NativeTake:
     """One bounded, explicitly started native-engine take, never a speaker recording."""
     MAX_SECONDS = 60
@@ -110,6 +113,7 @@ class NativeTake:
         self.take_id = None
         self.reason = ""
         self.serial = 0
+        self.vacancy = uuid.uuid4().hex
 
     @staticmethod
     def audio_identity(state):
@@ -121,15 +125,22 @@ class NativeTake:
             return None
         return (audio.get("name"), audio.get("sourceRevision"), rate, audio.get("generation"))
 
+    def start_token(self, state):
+        identity = self.audio_identity(state)
+        if self.identity is not None or identity is None:
+            return None
+        return hashlib.sha256(json.dumps((self.vacancy, identity)).encode()).hexdigest()
+
     def metadata(self, state):
         self.serial += 1
         name, source, rate, generation = self.identity or (None, None, 0, None)
+        token = self.start_token(state)
         return {"serial": self.serial, "active": self.active,
                 "occupied": self.identity is not None, "id": self.take_id, "frames": len(self.data) // 2,
                 "rate": rate, "name": name, "sourceRevision": source,
                 "generation": generation, "reason": self.reason,
                 "maxSeconds": self.MAX_SECONDS,
-                "canRecord": self.identity is None and self.audio_identity(state) is not None}
+                "canRecord": token is not None, "startToken": token}
 
     def start(self, state):
         if self.identity is not None:
@@ -151,6 +162,7 @@ class NativeTake:
         if self.active:
             raise ValueError("Stop recording before discarding the take")
         self.data.clear()
+        self.vacancy = uuid.uuid4().hex
         self.identity = None
         self.take_id = None
         self.reason = ""
@@ -274,12 +286,15 @@ class Engine:
             state = self.command("state")
             return dict(state, take=self.take.metadata(state))
 
-    def take_action(self, action, take_id=None):
+    def take_action(self, action, take_id=None, start_token=_CURRENT_ENGINE_START):
         with self.lock:
             self._advance()
             if action in ("stop", "discard") and (not take_id or take_id != self.take.take_id):
                 raise ValueError("Take changed; refresh before stopping or clearing")
             if action == "start":
+                if start_token is not _CURRENT_ENGINE_START and (
+                        not isinstance(start_token, str) or start_token != self.take.start_token(self.state)):
+                    raise ValueError("Recording context changed; refresh before starting")
                 self.take.start(self.state)
             elif action == "stop":
                 self.take.stop()
@@ -443,7 +458,8 @@ def handler_factory(engine: Engine):
                 elif path == "/api/take":
                     if not isinstance(data, dict):
                         raise ValueError("Expected a take request object")
-                    self.send_json(200, engine.take_action(data.get("action"), data.get("id")))
+                    self.send_json(200, engine.take_action(data.get("action"), data.get("id"),
+                                                           data.get("startToken", _CURRENT_ENGINE_START)))
                 else:
                     command = command_for_request(path, data)
                     self.send_json(200, engine.command(command))

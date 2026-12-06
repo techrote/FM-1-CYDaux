@@ -151,5 +151,10 @@ the speaker. The JSON receipt records the engine revision and generation,
 rate, frames, stop reason, PCM and WAV hashes and the startup launcher, UI and
 native executable fingerprints. Downloads do not clear the buffered take. Stop and Clear are bound to the
 selected take ID; an outdated browser tab cannot stop or erase a replacement
-take. Refresh the tab if Studio reports that the take changed.
+take. Record is bound to the displayed native engine generation and the current
+empty recording slot; an outdated click cannot begin a take for a different
+engine or reuse a previously cleared slot. Refresh the tab if Studio reports
+that the recording context or take changed. Existing direct HTTP scripts that
+omit the start token deliberately select the engine current at execution; use
+the state snapshot startToken for a guarded Start. This is not client authentication.
 The actual virtual Ecophon backend retains its separate verified-target takes.
