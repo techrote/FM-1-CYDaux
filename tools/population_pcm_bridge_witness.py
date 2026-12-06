@@ -12,7 +12,14 @@ import struct
 import subprocess
 import tempfile
 
-from population_bridge_witness import ROOT, PINS, blob, check, Endpoint
+from population_bridge_witness import ROOT, PINS as HISTORICAL_BRIDGE_PINS, blob, check, Endpoint
+
+# The standalone ingress witness retains its immutable historical server pin.
+# This cumulative paired PCM campaign explicitly authenticates the evolved
+# shared bridge (speech + Ecophon); do not change the pinned target or relax
+# the byte-for-byte check in main().
+PINS = {**HISTORICAL_BRIDGE_PINS,
+        "bridge/server.py": "635f7d744f04248e5564920ee943246a867382a5"}
 from bridge.server import BridgeServer
 from bridge.protocol import encode_frame
 
