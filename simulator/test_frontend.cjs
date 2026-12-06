@@ -19,6 +19,7 @@ class Element {
   appendChild(node) { this.options.push(node); }
   append(...nodes) { this.options.push(...nodes); }
   replaceChildren(...nodes) { this.options = nodes; }
+  removeAttribute(name) { delete this[name]; }
   focus() {}
   setPointerCapture() {}
   getContext() { return {drawImage() {}, imageSmoothingEnabled: false}; }
@@ -48,7 +49,8 @@ async function main() {
   });
 
   const ids = ["screen", "profile", "transport", "description", "version", "setupHint",
-    "notice", "connect", "disconnect", "counts", "values", "midi", "echo", "error", "audioStart", "audioStatus", "volume", "panic", "chronoMode", "ecoMode"];
+    "notice", "connect", "disconnect", "counts", "values", "midi", "echo", "error", "audioStart", "audioStatus", "volume", "panic", "chronoMode", "ecoMode",
+    "takeRecord", "takeDiscard", "takeDownload", "takeReceipt", "takeStatus"];
   const elements = Object.fromEntries(ids.map(id => [id,
     new Element(id === "screen" ? "CANVAS" : "DIV")]));
   elements.transport.options = [{}, {}, {}, {}];
@@ -85,6 +87,10 @@ async function main() {
   assert.equal(state.controls[0].value, 127, "release carries the final drag value");
   assert.equal(state.connection, 2);
   assert.equal(state.mockPeer, true, "simulation stays explicitly marked");
+  assert.equal(elements.takeRecord.disabled, true, "mock transport cannot record native PCM");
+  assert.equal(elements.takeDiscard.disabled, true);
+  assert.equal(elements.takeDownload.hidden, true);
+  assert.equal(elements.takeReceipt.hidden, true);
 
   document.listeners.keydown(event(0, 0, {code: "Space", repeat: false}));
   await run("queue");
