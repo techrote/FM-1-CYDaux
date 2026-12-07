@@ -1,0 +1,92 @@
+name: Population independent simulator source handoff
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/population-qa-simulator.yml'
+permissions:
+  contents: read
+jobs:
+  simulator-handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7a131842786cf529f3269e2a2391496180d91e04
+          persist-credentials: false
+      - name: Export exact qualified controller source only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7a131842786cf529f3269e2a2391496180d91e04
+          test "$(git rev-parse HEAD^{tree})" = 3c87770c26175425c19bc9871e160b6afa039f4e
+          mkdir -p handoff/source
+          git archive --format=tar HEAD LICENSE THIRD_PARTY.md licenses CMakeLists.txt include src bridge simulator tests third_party tools/population_virtual_usb.py tools/population_virtual_controller.cpp tools/population_virtual_usb.rs tools/population_simulator_witness.py | tar -xf - -C handoff/source
+          python - <<'PY'
+          import hashlib, json, pathlib, subprocess
+          root = pathlib.Path("handoff/source")
+          source = "7a131842786cf529f3269e2a2391496180d91e04"
+          tree = "3c87770c26175425c19bc9871e160b6afa039f4e"
+          rows = []
+          for p in sorted(root.rglob("*")):
+              if p.is_symlink():
+                  raise RuntimeError("unexpected symlink: " + str(p))
+              if not p.is_file():
+                  continue
+              name = p.relative_to(root).as_posix()
+              data = p.read_bytes()
+              blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+              expected = subprocess.check_output(["git", "rev-parse", source + ":" + name], text=True).strip()
+              if blob != expected:
+                  raise RuntimeError("exported blob mismatch: " + name)
+              rows.append({"path": name, "git_blob": blob, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+          required = {"LICENSE", "THIRD_PARTY.md", "CMakeLists.txt", "simulator/main.cpp", "tools/population_simulator_witness.py", "tools/population_virtual_usb.py", "tools/population_virtual_controller.cpp",
+                      "tools/population_virtual_usb.rs", "src/companion.cpp", "src/ui.cpp", "src/profiles.cpp",
+                      "include/fm1/population_session.hpp", "include/fm1/population_surface.hpp",
+                      "include/fm1/herald_surface.hpp", "include/fm1/population_link.hpp",
+                      "bridge/server.py", "bridge/protocol.py", "bridge/midi_io.py"}
+          if not required <= {r["path"] for r in rows}:
+              raise RuntimeError("missing required source")
+          adapter = next(r for r in rows if r["path"] == "tools/population_virtual_usb.rs")
+          if adapter["git_blob"] != "35e6159655dc000d138a98e1537c919b94c6e81e":
+              raise RuntimeError("host adapter source differs from PLATFORM #98")
+          pathlib.Path("handoff/source-manifest.json").write_text(json.dumps({
+              "source_commit": source, "source_tree": tree,
+              "platform_target_commit": "52fc7865e43432b1d85ec7ad3fa63128dfa7dae2",
+              "platform_target_artifact": 15556180172,
+              "platform_target_archive_sha256": "0d14a439567d3a843f932f763acb190a63a086d3d2dfa9e38b50eca7229986f2",
+              "platform_host_commit": "fca07f7b0d5f5ad37b7931dcae751be8efcdac87",
+              "platform_host_artifact": 15565502064,
+              "platform_host_archive_sha256": "1f06428a6834d4cf23ad2e844eececaa7a3b900be98a722f95ff39cc746c8fd8",
+              "emulator_commit": "736aded65c8e2e9d652cf595fca248734483a877",
+              "scope": "source-only QA input; no independent acceptance, firmware, or installation",
+              "files": rows}, indent=2) + "\n")
+          pathlib.Path("handoff/SHA256SUMS").write_text("".join(r["sha256"] + "  source/" + r["path"] + "\n" for r in rows))
+          print("SOURCE_HANDOFF_VERIFIED", len(rows), source, tree)
+          PY
+          (cd handoff && sha256sum -c SHA256SUMS)
+      - name: Include independent execution instructions
+        run: |
+          cat > handoff/START-HERE.txt <<'EOF'
+          Exact source-only handoff for independent simulator execution at the author-qualified head. Owner-internal; preserve THIRD_PARTY.md and notices; no public redistribution authority. Do not treat as independent acceptance.
+          Verify SHA256SUMS and source-manifest.json, then verify separately downloaded
+          PLATFORM #98 host and #58 target archives against their pinned outer hashes
+          and internal manifests. No firmware or executable is included here.
+          From source/ compile the actual simulator using:
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+            cmake --build build --config Release --target fm1-simulator
+          Run build/fm1-simulator --population-stdio (Windows: build/fm1-simulator.exe).
+          The original population_simulator_witness.py describes the command exchange;
+          QA owns independent stimulus and framebuffer/PCM assertions.
+          The original Python witness is supplied unchanged as a reference for actual
+          BridgeServer, endpoint lifecycle, target process framing and PCM verification.
+          It expects a Rust checkout/build and is NOT the prebuilt-host QA runner.
+          QA should drive the separately qualified #98 executable using its own stimuli
+          and receipts; do not label a replay of the author witness independent.
+          Preserve the pinned source files; keep QA-owned harness changes separate.
+          Emulator only. No physical, flash, registry, merge or release authorization.
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: population-qa-source-7a131842786cf529f3269e2a2391496180d91e04
+          path: handoff/
+          if-no-files-found: error

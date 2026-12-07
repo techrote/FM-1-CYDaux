@@ -1,0 +1,64 @@
+name: Population framed controller actual-core witness
+on:
+  pull_request:
+    paths:
+      - 'tools/population_framed_controller*'
+      - 'tools/population_framed_tcp.py'
+      - 'bridge/server.py'
+      - 'tests/bridge/test_population_candidate.py'
+      - 'include/fm1/population_*.hpp'
+      - 'include/fm1/companion.hpp'
+      - 'src/companion.cpp'
+      - '.github/workflows/population-framed-controller.yml'
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Acquire exact PLATFORM successor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: e6809bb4b91e29dd92898dbb7a6b4fb67c79c2a5
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/techrote/FM-1-VIBEWARE.git.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          export GIT_TERMINAL_PROMPT=0
+          unset auth GH_TOKEN
+          git init -q "$RUNNER_TEMP/population"
+          git -C "$RUNNER_TEMP/population" remote add origin https://github.com/techrote/FM-1-VIBEWARE.git
+          git -C "$RUNNER_TEMP/population" fetch --depth=1 origin "$TARGET"
+          git -C "$RUNNER_TEMP/population" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/population" rev-parse HEAD)" = "$TARGET"
+      - name: Execute paired framed controller and actual-core PCM
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          mkdir evidence
+          for cc in gcc clang; do
+            python tools/population_framed_controller.py "$RUNNER_TEMP/population" --cc "$cc" | tee "evidence/$cc.txt"
+          done
+          cmp evidence/gcc.txt evidence/clang.txt
+          python -m unittest discover -s tests/bridge -p "test_population_candidate.py"
+          for cc in gcc clang; do
+            python tools/population_framed_controller.py "$RUNNER_TEMP/population" --cc "$cc" --tcp | tee "evidence/tcp-$cc.txt"
+          done
+          cmp evidence/tcp-gcc.txt evidence/tcp-clang.txt
+          git rev-parse HEAD > evidence/source-revision.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: population-framed-controller-pcm
+          path: evidence/
+          if-no-files-found: warn
