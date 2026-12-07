@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import queue
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 
 
 def save_receipt(directory, receipt):
@@ -24,6 +26,119 @@ def save_receipt(directory, receipt):
         for path in sorted(directory.glob("*.png"))
     }
     (directory / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+
+
+def exercise_native_take(page, args, receipt):
+    """Real browser recording controls and downloaded bytes, not a DOM model."""
+    receipt["stage"] = "zaaggenz-native: graphical take start"
+    page.wait_for_function("takeState && takeState.canRecord && takeState.startToken && !takeBusy")
+    context = page.evaluate("({token:takeState.startToken, generation:state.audio.generation})")
+    record = page.locator("#takeRecord")
+    clear = page.locator("#takeDiscard")
+    wav_link = page.locator("#takeDownload")
+    json_link = page.locator("#takeReceipt")
+
+    def take_request(request):
+        return request.method == "POST" and request.url.endswith("/api/take")
+
+    with page.expect_request(take_request) as request:
+        record.click()
+    assert request.value.post_data_json == {
+        "action": "start", "id": None, "startToken": context["token"]
+    }
+    page.wait_for_function("takeState.active && !takeBusy")
+    take_id = page.evaluate("takeState.id")
+    assert take_id and clear.is_disabled()
+    assert wav_link.is_hidden() and json_link.is_hidden()
+    assert wav_link.get_attribute("href") is None and json_link.get_attribute("href") is None
+
+    receipt["stage"] = "zaaggenz-native: graphical take actual audio"
+    page.locator("#screen").focus()
+    before = page.evaluate("({frames:takeState.frames, pcm:window.__pcm.nonzero})")
+    page.keyboard.down("Space")
+    try:
+        page.wait_for_function("state.noteHeld")
+        page.wait_for_function(
+            "b => takeState.frames>b.frames && window.__pcm.nonzero>b.pcm", arg=before
+        )
+        page.wait_for_timeout(300)
+    finally:
+        page.keyboard.up("Space")
+    page.wait_for_function("!state.noteHeld")
+    assert page.evaluate("takeState.active && state.audio.clockRunning")
+    assert wav_link.is_hidden() and json_link.is_hidden()
+
+    receipt["stage"] = "zaaggenz-native: graphical take stop and export"
+    with page.expect_request(take_request) as request:
+        record.click()
+    assert request.value.post_data_json == {"action": "stop", "id": take_id}
+    page.wait_for_function("!takeState.active && !takeBusy && takeState.frames>0")
+    final = page.evaluate("JSON.parse(JSON.stringify(takeState))")
+    assert final["id"] == take_id and final["generation"] == context["generation"]
+    assert page.evaluate("audioPlayer.running && state.audio.clockRunning")
+    assert record.is_disabled() and clear.is_enabled()
+    assert wav_link.is_visible() and json_link.is_visible()
+
+    def download(link, name):
+        with page.expect_download() as event:
+            link.click()
+        target = args.output / name
+        event.value.save_as(target)
+        return target.read_bytes()
+
+    wav = download(wav_link, "native-take.wav")
+    raw = download(json_link, "native-take.json")
+    repeat = download(wav_link, "native-take-repeat.wav")
+    assert repeat == wav
+    data = json.loads(raw)
+    with wave.open(io.BytesIO(wav), "rb") as reader:
+        assert reader.getnchannels() == 1 and reader.getsampwidth() == 2
+        assert reader.getframerate() == data["sample_rate"] == final["rate"]
+        assert reader.getnframes() == data["frames"] == final["frames"]
+        pcm = reader.readframes(reader.getnframes())
+    assert 0 < final["frames"] <= final["rate"] * final["maxSeconds"]
+    assert len(pcm) == 2 * final["frames"] and any(pcm)
+    assert data["take_id"] == take_id
+    assert data["engine"] == final["name"]
+    assert data["engine_source_revision"] == final["sourceRevision"]
+    assert data["generation"] == final["generation"]
+    assert data["wav_sha256"] == hashlib.sha256(wav).hexdigest()
+    assert data["pcm_sha256"] == hashlib.sha256(pcm).hexdigest()
+    assert data["native_binary_sha256"] == hashlib.sha256(args.binary.read_bytes()).hexdigest()
+    assert data["launcher_sha256"] == hashlib.sha256(Path(__file__).with_name("run.py").read_bytes()).hexdigest()
+    assert data["ui_sha256"] == hashlib.sha256(Path(__file__).with_name("index.html").read_bytes()).hexdigest()
+    page.screenshot(path=str(args.output / "native-take-ready.png"), full_page=True)
+
+    receipt["stage"] = "zaaggenz-native: graphical clear cancel and confirm"
+    dialogs = []
+    def answer(dialog, accept):
+        dialogs.append(dialog.type)
+        dialog.accept() if accept else dialog.dismiss()
+
+    page.once("dialog", lambda dialog: answer(dialog, False))
+    clear.click()
+    assert dialogs == ["confirm"]
+    assert page.evaluate("takeState.occupied && !takeState.active && !takeBusy")
+    assert page.evaluate("takeState.id") == take_id
+    assert wav_link.is_visible() and json_link.is_visible()
+    page.once("dialog", lambda dialog: answer(dialog, True))
+    with page.expect_request(take_request) as request:
+        clear.click()
+    assert dialogs == ["confirm", "confirm"]
+    assert request.value.post_data_json == {"action": "discard", "id": take_id}
+    page.wait_for_function("!takeState.occupied && !takeBusy && takeState.canRecord")
+    assert wav_link.is_hidden() and json_link.is_hidden()
+    assert wav_link.get_attribute("href") is None and json_link.get_attribute("href") is None
+    assert record.is_enabled() and clear.is_disabled()
+    receipt["native_take"] = {
+        "result": "PASS", "take_id": take_id, "frames": final["frames"],
+        "sample_rate": final["rate"], "pcm_sha256": data["pcm_sha256"],
+        "wav_sha256": data["wav_sha256"], "repeat_export_equal": True,
+        "start_context_verified": True, "stop_and_clear_identity_verified": True,
+        "clear_cancel_preserved": True, "audio_clock_preserved_on_stop": True,
+        "native_generated_pcm_only": True,
+    }
+    save_receipt(args.output, receipt)
 
 
 def exercise_browser(playwright, args, base, receipt):
@@ -70,6 +185,9 @@ def exercise_browser(playwright, args, base, receipt):
             pcm = page.evaluate("JSON.parse(JSON.stringify(window.__pcm))")
             if pcm["nonzero"] <= start["nonzero"] or not pcm["finite"]:
                 raise RuntimeError(instrument + " produced no finite nonzero Web Audio PCM")
+
+            if instrument == "zaaggenz-native":
+                exercise_native_take(page, args, receipt)
 
             receipt["stage"] = instrument + ": captured touch to maximum"
             box = page.locator("#screen").bounding_box()

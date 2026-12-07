@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,8 +17,10 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import webbrowser
+import wave
+import uuid
 import zlib
 
 HERE = Path(__file__).resolve().parent
@@ -95,12 +99,114 @@ def png_from_ppm(ppm: bytes) -> bytes:
     ) + chunk(b"IDAT", zlib.compress(scanlines, 3)) + chunk(b"IEND", b"")
 
 
+_CURRENT_ENGINE_START = object()
+
+
+class NativeTake:
+    """One bounded, explicitly started native-engine take, never a speaker recording."""
+    MAX_SECONDS = 60
+
+    def __init__(self):
+        self.data = bytearray()
+        self.active = False
+        self.identity = None
+        self.take_id = None
+        self.reason = ""
+        self.serial = 0
+        self.vacancy = uuid.uuid4().hex
+
+    @staticmethod
+    def audio_identity(state):
+        audio = state.get("audio", {})
+        if audio.get("mode") != "native-engine" or not audio.get("clockRunning"):
+            return None
+        rate = audio.get("sampleRate")
+        if rate not in (24000, 44100):
+            return None
+        return (audio.get("name"), audio.get("sourceRevision"), rate, audio.get("generation"))
+
+    def start_token(self, state):
+        identity = self.audio_identity(state)
+        if self.identity is not None or identity is None:
+            return None
+        return hashlib.sha256(json.dumps((self.vacancy, identity)).encode()).hexdigest()
+
+    def metadata(self, state):
+        self.serial += 1
+        name, source, rate, generation = self.identity or (None, None, 0, None)
+        token = self.start_token(state)
+        return {"serial": self.serial, "active": self.active,
+                "occupied": self.identity is not None, "id": self.take_id, "frames": len(self.data) // 2,
+                "rate": rate, "name": name, "sourceRevision": source,
+                "generation": generation, "reason": self.reason,
+                "maxSeconds": self.MAX_SECONDS,
+                "canRecord": token is not None, "startToken": token}
+
+    def start(self, state):
+        if self.identity is not None:
+            raise ValueError("Save then clear, or discard the existing take before starting another")
+        identity = self.audio_identity(state)
+        if identity is None:
+            raise ValueError("Enable actual native sound before recording")
+        self.identity = identity
+        self.take_id = uuid.uuid4().hex
+        self.active = True
+        self.reason = ""
+
+    def stop(self, reason="Stopped"):
+        if self.active:
+            self.active = False
+            self.reason = reason
+
+    def discard(self):
+        if self.active:
+            raise ValueError("Stop recording before discarding the take")
+        self.data.clear()
+        self.vacancy = uuid.uuid4().hex
+        self.identity = None
+        self.take_id = None
+        self.reason = ""
+
+    def observe(self, state):
+        if self.active and self.audio_identity(state) != self.identity:
+            self.stop("Audio clock or engine generation changed")
+
+    def append(self, data, state):
+        self.observe(state)
+        if not self.active:
+            return
+        remaining = self.MAX_SECONDS * self.identity[2] * 2 - len(self.data)
+        self.data.extend(data[:remaining])
+        if len(self.data) == self.MAX_SECONDS * self.identity[2] * 2:
+            self.stop("60-second take limit reached")
+
+    def require_final(self, take_id):
+        if self.active or not self.data or self.identity is None or take_id != self.take_id:
+            raise ValueError("Stop a nonempty recording and select its current take ID before downloading")
+
+    def wav(self, take_id):
+        self.require_final(take_id)
+        output = io.BytesIO()
+        with wave.open(output, "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(self.identity[2])
+            writer.writeframes(self.data)
+        return output.getvalue(), f"CYDaux-native-{self.take_id}.wav"
+
+
 class Engine:
     def __init__(self, binary: Path):
         self._temp = tempfile.TemporaryDirectory(prefix="fm1-cydaux-")
         self.frame_path = Path(self._temp.name) / "display.ppm"
         self.audio_path = Path(self._temp.name) / "audio.pcm"
         self.audio_serial = 0
+        self.take = NativeTake()
+        launcher = Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__)
+        self.take_source = {"native_binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                            "launcher_kind": "frozen-executable" if getattr(sys, "frozen", False) else "python-source",
+                            "launcher_sha256": hashlib.sha256(launcher.read_bytes()).hexdigest(),
+                            "ui_sha256": hashlib.sha256((HERE / "index.html").read_bytes()).hexdigest()}
         self.last_audio = time.monotonic()
         self._stop_watchdog = threading.Event()
         self.process = subprocess.Popen(
@@ -142,6 +248,7 @@ class Engine:
         if not state.get("ok"):
             raise ValueError(state.get("error", "Native command failed"))
         self.state = state
+        self.take.observe(state)
         return state
 
     def _advance(self):
@@ -168,10 +275,50 @@ class Engine:
             data = self.audio_path.read_bytes()
             if len(data) != frames * 2:
                 raise RuntimeError("Native audio block has an invalid size")
+            self.take.append(data, state)
             self.audio_serial = (self.audio_serial + 1) & 0xffffffff
             audio = state["audio"]
             return struct.pack("<4sIIIII", b"CYDA", 1, audio["sampleRate"],
                                audio["generation"], self.audio_serial, frames) + data
+
+    def snapshot(self):
+        with self.lock:
+            state = self.command("state")
+            return dict(state, take=self.take.metadata(state))
+
+    def take_action(self, action, take_id=None, start_token=_CURRENT_ENGINE_START):
+        with self.lock:
+            self._advance()
+            if action in ("stop", "discard") and (not take_id or take_id != self.take.take_id):
+                raise ValueError("Take changed; refresh before stopping or clearing")
+            if action == "start":
+                if start_token is not _CURRENT_ENGINE_START and (
+                        not isinstance(start_token, str) or start_token != self.take.start_token(self.state)):
+                    raise ValueError("Recording context changed; refresh before starting")
+                self.take.start(self.state)
+            elif action == "stop":
+                self.take.stop()
+            elif action == "discard":
+                self.take.discard()
+            else:
+                raise ValueError("Unknown take action")
+            return {"ok": True, "take": self.take.metadata(self.state)}
+
+    def take_download(self, take_id, receipt=False):
+        with self.lock:
+            wav, filename = self.take.wav(take_id)
+            if not receipt:
+                return wav, filename, "audio/wav"
+            name, source, rate, generation = self.take.identity
+            data = {"scope": "Native generated mono PCM, not speaker playback or physical FM-1",
+                    "take_id": take_id, "filename": filename, "engine": name,
+                    "engine_source_revision": source, "generation": generation,
+                    "sample_rate": rate, "frames": len(self.take.data) // 2,
+                    "stop_reason": self.take.reason,
+                    "pcm_sha256": hashlib.sha256(self.take.data).hexdigest(),
+                    "wav_sha256": hashlib.sha256(wav).hexdigest(), **self.take_source}
+            return (json.dumps(data, indent=2).encode() + b"\n",
+                    filename.removesuffix(".wav") + ".json", "application/json")
 
     def frame(self) -> bytes:
         with self.lock:
@@ -237,12 +384,14 @@ def handler_factory(engine: Engine):
         def log_message(self, _format, *args):
             pass
 
-        def send_bytes(self, status: int, content: bytes, mime: str):
+        def send_bytes(self, status: int, content: bytes, mime: str, attachment: str | None = None):
             self.send_response(status)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if attachment is not None:
+                self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
             self.end_headers()
             self.wfile.write(content)
 
@@ -267,7 +416,17 @@ def handler_factory(engine: Engine):
                 elif path == "/audio.js":
                     self.send_bytes(200, (HERE / "audio.js").read_bytes(), "text/javascript; charset=utf-8")
                 elif path == "/api/state":
-                    self.send_json(200, engine.command("state"))
+                    self.send_json(200, engine.snapshot())
+                elif path in ("/api/take.wav", "/api/take.json"):
+                    ids = parse_qs(urlsplit(self.path).query).get("id", [])
+                    try:
+                        if len(ids) != 1:
+                            raise ValueError("Select a specific take ID")
+                        content, filename, mime = engine.take_download(ids[0], path.endswith(".json"))
+                    except ValueError as error:
+                        self.send_json(409, {"ok": False, "error": str(error)})
+                    else:
+                        self.send_bytes(200, content, mime, filename)
                 elif path == "/api/frame.png":
                     self.send_bytes(200, engine.frame(), "image/png")
                 elif path == "/favicon.ico":
@@ -296,6 +455,11 @@ def handler_factory(engine: Engine):
                     if not isinstance(data, dict):
                         raise ValueError("Expected an audio request object")
                     self.send_bytes(200, engine.audio(data.get("frames", 1024)), "application/octet-stream")
+                elif path == "/api/take":
+                    if not isinstance(data, dict):
+                        raise ValueError("Expected a take request object")
+                    self.send_json(200, engine.take_action(data.get("action"), data.get("id"),
+                                                           data.get("startToken", _CURRENT_ENGINE_START)))
                 else:
                     command = command_for_request(path, data)
                     self.send_json(200, engine.command(command))
