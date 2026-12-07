@@ -48,11 +48,28 @@ class AuditionGate:
         try:
             if cmd in ('rain', 'dry'):
                 return self._manual_edit(cmd)
+            if cmd in ('capture 100', 'capture 500', 'capture 1000'):
+                return self._manual_capture(cmd)
             if cmd not in AUDITIONS:
                 return self.backend._command(cmd)
             return self._audition(cmd.split()[1])
         finally:
             self.owner.release()
+
+    def _manual_capture(self, cmd):
+        b = self.backend
+        with b.cv:
+            before = set(b.files)
+            # The condition uses an RLock; the backend wait releases it for
+            # the reader. Hold it across the before/after snapshots so the
+            # same serialized command owns the capture result.
+            capture = b._command(cmd)
+            added = set(b.files) - before
+            if len(added) != 1 or capture['notice'] or capture['closed']:
+                detail = f" ({capture['notice']})" if capture['notice'] else ''
+                b.notice = 'Capture not verified; no automatic retry' + detail
+                raise RuntimeError(b.notice)
+            return capture
 
     def _manual_edit(self, gesture):
         b = self.backend

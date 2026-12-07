@@ -23,6 +23,11 @@ from ecophon_studio_audition import AuditionGate, AUDITIONS
 
 COMMANDS = ('play', 'home', 'connect', 'disconnect', 'dry', 'rain',
             'capture 100', 'capture 500', 'capture 1000')
+# The pinned target emits whole 256-frame stereo DMA halves (512 values).
+# Allow one half plus 2 ms of step-clock rounding and the DAC-rate offset.
+# 768 values (8.71 ms at WAV rate) is a bounded correlation window, not
+# a claim of exact-duration capture. The WAV retains its actual frame count.
+CAPTURE_TOLERANCE_VALUES = 768
 CAPTURE = re.compile(r'CAPTURE (take-\d{3}\.wav) values=(\d+) nonzero=(\d+)')
 RECEIPT = re.compile(r'RECEIPT (dry|rain) generation=\d+ ticket=\d+ (APPLIED|UNCHANGED) acknowledged')
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +46,7 @@ class Backend:
         self.notice = ''
         self.retirement = ''  # historical; reconnect cannot adjudicate an abandoned edit
         self.files = {}
+        self.capture_ms = None
         self.gate = AuditionGate(self)
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, encoding='utf-8',
@@ -60,6 +66,7 @@ class Backend:
     def fail(self, reason):
         self.ready = self.connected = self.pending = False
         self.closed = True
+        self.capture_ms = None
         self.receipt = ''
         self.status = reason
         self.cv.notify_all()
@@ -98,6 +105,7 @@ class Backend:
             if not self.connected:
                 self.receipt = ''
             self.pending = False
+            self.capture_ms = None
             self.status = line
         elif line.startswith('REFUSED '):
             self.notice = line
@@ -106,6 +114,10 @@ class Backend:
         elif (match := CAPTURE.fullmatch(line)):
             name, count, nonzero = match.groups()
             count, nonzero = int(count), int(nonzero)
+            if (self.capture_ms is None or
+                    abs(count - self.capture_ms * 88200 // 1000) > CAPTURE_TOLERANCE_VALUES):
+                self.notice = 'Capture duration not correlated; no automatic retry'
+                return
             path = self.takes / name
             try:
                 if name in self.files or not 0 < count <= 100000 or not 0 <= nonzero <= count or path.is_symlink():
@@ -136,6 +148,7 @@ class Backend:
                 raise RuntimeError('Connect explicitly first')
             self.remaining -= 1
             self.pending = True
+            self.capture_ms = int(cmd.split()[1]) if cmd.startswith('capture ') else None
             self.notice = ''
             try:
                 self.p.stdin.write(cmd + '\nstatus\n')

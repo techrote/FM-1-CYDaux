@@ -35,11 +35,25 @@ for line in sys.stdin:
         g=generation+1 if mode=='stale' and ticket==1 and generation==1 else generation
         print(f'RECEIPT {c} generation={g} ticket={ticket} {"APPLIED" if outcome==3 else "UNCHANGED"} acknowledged')
     elif c.startswith('capture '):
-        take+=1;name=f'take-{take:03}.wav';count=int(c.split()[1])*88200//1000
-        with wave.open(str(out/name),'wb') as w:
-            w.setparams((2,2,44100,0,'NONE','not compressed'))
-            w.writeframes(struct.pack('<h',5 if playing else 0)*count)
-        print(f'CAPTURE {name} values={count} nonzero={count if playing else 0}')
+        take+=1;count=int(c.split()[1])*88200//1000
+        if mode.startswith('duration-'):
+            count={1:8704, 2:int(mode.split('-')[1]), 3:88576}.get(take,count)
+        fault=mode if take==2 and mode.startswith('capture-') else ''
+        if fault=='capture-missing': continue
+        if fault=='capture-refused':
+            print('REFUSED capture unavailable',flush=True); continue
+        if fault=='capture-duplicate':
+            print('CAPTURE take-001.wav values=8820 nonzero=8820',flush=True); continue
+        for _ in range(2 if fault=='capture-multiple' else 1):
+            name=f'take-{take:03}.wav'
+            with wave.open(str(out/name),'wb') as w:
+                w.setparams((2,2,44100,0,'NONE','not compressed'))
+                w.writeframes(struct.pack('<h',5 if playing else 0)*count)
+            claimed=count+1 if fault=='capture-malformed' else count
+            line=f'CAPTURE {name} values={claimed} nonzero={count if playing else 0}'
+            print(line)
+            if fault=='capture-mixed': print(line)
+            if fault=='capture-multiple': take+=1
     elif c=='status':
         if active:
             t=ticket+1 if mode=='wrong-status' and ticket==1 and generation==1 else ticket
@@ -49,11 +63,11 @@ for line in sys.stdin:
 '''
 
 
-def run(root, mock, mode, manual=False):
-    takes=root/(mode + ('-manual' if manual else '')); takes.mkdir()
+def run(root, mock, mode, manual=False, compound=False):
+    takes=root/(mode + ('-compound' if compound else '-manual' if manual else '')); takes.mkdir()
     backend=Backend([sys.executable,str(mock),str(takes),mode],takes,timeout=3)
     server=server_for(backend)
-    worker=threading.Thread(target=server.serve_forever,daemon=True); worker.start()
+    worker=threading.Thread(target=server.serve_forever,kwargs={"poll_interval":.05},daemon=True); worker.start()
     url=f'http://127.0.0.1:{server.server_port}'
     def get(path):
         with urlopen(url+path,timeout=5) as r: return r.read()
@@ -66,6 +80,7 @@ def run(root, mock, mode, manual=False):
                 return json.load(r)
         except HTTPError as e:
             assert e.code==expected,(command,e.code,e.read())
+            return json.load(e)
     def commands(): return (takes/'commands.txt').read_text().splitlines()
     def audition(gesture,label):
         remaining=state()['remaining']; s=send('audition '+gesture)
@@ -80,6 +95,65 @@ def run(root, mock, mode, manual=False):
         while not state()['ready']:
             assert time.monotonic()<deadline
             time.sleep(.01)
+        if mode.startswith('duration-'):
+            send('play')
+            if manual or compound:
+                send('connect')
+                assert 'ticket=1 APPLIED' in send('rain')['receipt']
+            first=send('capture 100'); old=first['takes'][0]
+            assert old['values']==8704
+            saved=get('/takes/'+old['name'])
+            before=commands()
+            count=int(mode.split('-')[1]); valid=abs(count-44100)<=768
+            command='audition dry' if compound else 'capture 500'
+            result=send(command,200 if valid else 409)
+            after=state()
+            assert after['remaining']==first['remaining']-(2 if compound else 1)
+            assert after['connected']==(manual or compound)
+            assert after['receipt']==('RECEIPT dry generation=1 ticket=2 UNCHANGED acknowledged' if compound else first['receipt'])
+            assert commands()==before+(['dry','status'] if compound else [])+['capture 500','status']
+            assert get('/takes/'+old['name'])==saved
+            if valid:
+                assert len(after['takes'])==2 and after['takes'][-1]['values']==count
+                assert after['takes'][-1]['label']==('DRY UNCHANGED' if compound else '')
+                assert get('/takes/take-002.wav')==(takes/'take-002.wav').read_bytes()
+            else:
+                assert len(after['takes'])==1 and 'duration not correlated' in after['notice'],after
+                assert 'not correlated' in result['error'] if compound else 'Capture not verified' in result['error']
+                assert (takes/'take-002.wav').is_file(), 'unverified disk take should be retained'
+                try: get('/takes/take-002.wav')
+                except HTTPError as e: assert e.code==404
+                else: raise AssertionError('Uncorrelated WAV advertised as verified')
+            send('home'); recovered=send('capture 1000')
+            assert recovered['takes'][-1]['values']==88576 and recovered['takes'][-1]['nonzero']==0
+            assert get('/takes/'+old['name'])==saved
+            print('HTTP',mode,'compound' if compound else 'connected' if manual else 'standalone','PASS',flush=True)
+            return
+        if mode.startswith('capture-'):
+            send('play')
+            if manual:
+                send('connect')
+                assert 'ticket=1 APPLIED' in send('rain')['receipt']
+            first=send('capture 100'); t=first['takes'][0]
+            assert len(first['takes'])==1 and t['values']==8820 and t['nonzero']==8820
+            saved=get('/takes/'+t['name'])
+            before=commands()
+            failure=send('capture 500',409)
+            assert 'Capture not verified' in failure['error'],failure
+            after=state()
+            assert after['notice']==failure['error'] and after['remaining']==first['remaining']-1
+            assert after['connected']==manual and after['receipt']==first['receipt']
+            assert commands()==before+['capture 500','status'],'capture retried or extra command sent'
+            assert get('/takes/'+t['name'])==saved,'earlier verified PCM changed'
+            expected=3 if mode=='capture-multiple' else 2 if mode=='capture-mixed' else 1
+            assert len(after['takes'])==expected,after
+            # No automatic retry; the owner may explicitly issue a new capture.
+            send('home'); recovered=send('capture 1000')
+            assert len(recovered['takes'])==expected+1 and recovered['takes'][-1]['nonzero']==0
+            assert recovered['takes'][-1]['values']==88200
+            assert get('/takes/'+t['name'])==saved
+            print('HTTP',mode,'connected' if manual else 'standalone','PASS',flush=True)
+            return
         send('audition rain',409); send('play'); send('connect')
         if mode!='ok':
             send('rain' if manual else 'audition rain',409)
@@ -109,3 +183,10 @@ if __name__=='__main__':
         root=Path(d);mock=root/'mock.py';mock.write_text(MOCK)
         for manual in (False,True):
             for mode in ('ok','stale','wrong-status'): run(root,mock,mode,manual)
+        for manual in (False,True):
+            for mode in ('capture-missing','capture-refused','capture-duplicate','capture-malformed','capture-multiple','capture-mixed'):
+                run(root,mock,mode,manual)
+        # Actual-target quantization, independent QA wrong-duration cases, and both window edges.
+        for manual,compound in ((False,False),(True,False),(False,True)):
+            for count in (8820,88200,44032,43332,43330,44868,44870):
+                run(root,mock,'duration-'+str(count),manual,compound)
