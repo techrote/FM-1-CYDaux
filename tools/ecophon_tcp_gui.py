@@ -34,6 +34,7 @@ class Desktop:
         self.failed = False
         self.command_timeout = 120.0
         self.command_deadline = None
+        self.capture_request = None
         self.remaining = 120
         self.files = {}
         self.generation, self.last_ticket = None, 0
@@ -79,6 +80,8 @@ class Desktop:
         if cmd in ('rain', 'dry') and not self.connected:
             return False
         self.pending = True
+        self.capture_request = (dict(ms=int(cmd.split()[1]), take=None, invalid=False)
+                                if cmd.startswith('capture ') else None)
         self.command_deadline = time.monotonic() + self.command_timeout
         self.remaining -= 1
         self.notice.set('')
@@ -135,10 +138,32 @@ class Desktop:
         if not self.failed:
             self.notice.set('Audition incomplete; no automatic edit replay or reconnect')
 
+    def finish_capture(self, status):
+        request, self.capture_request = self.capture_request, None
+        if request is None:
+            return
+        a = self.audition
+        if a is not None:
+            match = ACK_STATUS.fullmatch(status)
+            if (a['phase'] != 'capture' or a['invalid'] or a['ack'] is None or
+                    self.generation != a['generation'] or not self.connected or
+                    match is None or int(match[1]) != a['ticket'] or
+                    int(match[2]) != (3 if a['ack'] == 'APPLIED' else 4)):
+                request['invalid'] = True
+        if request['invalid'] or request['take'] is None or self.closing is not None:
+            self.notice.set('Capture failed verification')
+            if a is not None: a['invalid'] = True
+            return
+        name, path, count, nonzero = request['take']
+        self.files[name] = (path, count, nonzero)
+        self.listbox.insert('end', f'{name} | {count/88200:.3f} s | {nonzero}/{count} nonzero')
+        if a is not None: a['take'] = name
+
     def fail_command(self, reason):
         # A sent command cannot be undone. Retire this local evaluator rather
         # than accept late records or replay a possibly applied intervention.
         self.failed = True
+        self.capture_request = None
         self.audition = None
         self.generation = None
         self.ready = self.connected = self.pending = False
@@ -153,6 +178,7 @@ class Desktop:
     def consume(self, line):
         if line is None:
             self.closed = True
+            self.capture_request = None
             self.audition = None
             self.generation = None
             if self.pending and self.closing is None:
@@ -197,8 +223,10 @@ class Desktop:
             self.pending = False
             self.command_deadline = None
             self.status.set(line)
+            self.finish_capture(line)
             self.finish_audition(line)
         elif line.startswith('REFUSED '):
+            if self.capture_request is not None: self.capture_request['invalid'] = True
             if self.audition is not None: self.audition['invalid'] = True
             if line.startswith(('REFUSED intervention outcome unknown:', 'REFUSED discovery retired:')):
                 self.retirement.set(line)
@@ -206,27 +234,27 @@ class Desktop:
             else:
                 self.notice.set(line)
         elif (m := CAPTURE.fullmatch(line)):
+            request = self.capture_request
+            if not self.pending or request is None or self.closing is not None:
+                self.notice.set('Unsolicited capture excluded')
+                if self.audition is not None: self.audition['invalid'] = True
+                return
             name, count, nonzero = m.groups(); count, nonzero = int(count), int(nonzero)
             path = self.takes / name
             try:
-                if name in self.files or count > 100000 or nonzero > count or path.is_symlink():
-                    raise ValueError('invalid or duplicate take')
+                if (request['invalid'] or request['take'] is not None or name in self.files or
+                        not 0 < count <= 100000 or count % 2 or nonzero > count or
+                        abs(count*1000 - request['ms']*88200) > 768000 or path.is_symlink()):
+                    raise ValueError('invalid, duplicate or wrong-duration take')
                 with wave.open(str(path), 'rb') as w:
                     if (w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()*2) != (2, 2, 44100, count):
                         raise ValueError('invalid WAV metadata')
                     data = w.readframes(w.getnframes())
                 if len(data) != count*2 or sum(v != 0 for (v,) in struct.iter_unpack('<h', data)) != nonzero:
                     raise ValueError('invalid PCM')
-                self.files[name] = (path, count, nonzero)
-                label = f'{name} | {count/88200:.3f} s | {nonzero}/{count} nonzero'
-                if self.audition is not None:
-                    a = self.audition
-                    if a['phase'] == 'capture' and a['take'] is None and not a['invalid']:
-                        a['take'] = name
-                    else:
-                        a['invalid'] = True
-                self.listbox.insert('end', label)
+                request['take'] = (name, path, count, nonzero)
             except (OSError, EOFError, ValueError, wave.Error):
+                request['invalid'] = True
                 self.notice.set('Capture failed verification')
                 if self.audition is not None: self.audition['invalid'] = True
 
@@ -239,6 +267,7 @@ class Desktop:
         if self.closing is not None:
             return
         self.closing = time.monotonic()
+        self.capture_request = None
         self.audition = None
         self.ready = False
         try:
