@@ -287,15 +287,18 @@ class Desktop:
                 self.notice.set('')
             else:
                 self.notice.set(line)
-        elif (m := CAPTURE.fullmatch(line)):
+        elif line.startswith('CAPTURE '):
             request = self.capture_request
             if not self.pending or request is None or self.closing is not None:
                 self.notice.set('Unsolicited capture excluded')
                 if self.audition is not None: self.audition['invalid'] = True
                 return
-            name, count, nonzero = m.groups(); count, nonzero = int(count), int(nonzero)
-            path = self.takes / name
             try:
+                m = CAPTURE.fullmatch(line)
+                if m is None:
+                    raise ValueError('malformed capture record')
+                name, count, nonzero = m.groups(); count, nonzero = int(count), int(nonzero)
+                path = self.takes / name
                 if (request['invalid'] or request['take'] is not None or name in self.files or
                         not 0 < count <= 100000 or count % 2 or nonzero > count or
                         abs(count*1000 - request['ms']*88200) > 768000 or path.is_symlink()):
