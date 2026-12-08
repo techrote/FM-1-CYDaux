@@ -28,6 +28,12 @@ for line in sys.stdin:
     if cmd!='status':
         last=cmd
         if count>=1 and cmd==target and cmd!='capture 100': armed=True
+    elif armed and variant.startswith('unicode-'):
+        digits=lambda n: ''.join(chr(0x660+int(c)) for c in str(n))
+        t=digits(ticket) if variant=='unicode-ticket' else str(ticket)
+        outcome=3 if ticket else 0
+        o=digits(outcome) if variant=='unicode-outcome' else str(outcome)
+        print(f'STATUS ready=true idle=true last_ack={str(ticket>0).lower()} ticket={t} outcome={o} (historical receipt; not live telemetry)'); armed=False
     elif armed and variant!='valid':
         print({'truncated':'STATUS ready=true','unrelated':'STATUS arbitrary','trailing':'STATUS ready=true idle=true last_ack=false ticket=0 outcome=0 trailing'}[variant]); armed=False
     elif active:
@@ -79,7 +85,7 @@ def run(command, variant, connected, negative):
             assert desktop.listbox.get(0)==before and (path/'take-001.wav').read_bytes()==prior
             expected=(['connect','status'] if connected else [])+['capture 100','status']
             expected += [command.split()[-1] if command.startswith('audition ') else command,'status']
-            if command=='audition dry' or (command=='audition rain' and not bad): expected+=['capture 500','status']
+            if command=='audition dry' or (command=='audition rain' and (not bad or (negative and variant.startswith('unicode-')))): expected+=['capture 500','status']
             assert (path/'journal').read_text().splitlines()==expected
             if bad and command in ('capture 500','audition dry'): assert (path/'take-002.wav').is_file()
             print(command,variant,'connected' if connected else 'standalone','NEGATIVE REPRODUCED' if bad and negative else 'PASS',flush=True)
@@ -93,5 +99,5 @@ def run(command, variant, connected, negative):
 if __name__=='__main__':
     negative='--negative' in sys.argv
     for command, connected in [('capture 500',False),('capture 500',True),('play',False),('rain',True),('audition rain',True),('audition dry',True)]:
-        for variant in ('valid','truncated','unrelated','trailing'):
+        for variant in ('valid','truncated','unrelated','trailing','unicode-ticket','unicode-outcome'):
             run(command,variant,connected,negative)

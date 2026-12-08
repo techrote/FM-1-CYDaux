@@ -4,7 +4,7 @@ import threading
 
 READY = re.compile(r'LINK ready generation=(\d+)')
 RECEIPT = re.compile(r'RECEIPT (rain|dry) generation=(\d+) ticket=(\d+) (APPLIED|UNCHANGED) acknowledged')
-STATUS = re.compile(r'STATUS ready=true idle=true last_ack=true ticket=(\d+) outcome=(\d+) \(historical receipt; not live telemetry\)')
+STATUS = re.compile(r'STATUS ready=true idle=true last_ack=true ticket=([0-9]+) outcome=([0-9]+) \(historical receipt; not live telemetry\)')
 AUDITIONS = ('audition rain', 'audition dry')
 
 

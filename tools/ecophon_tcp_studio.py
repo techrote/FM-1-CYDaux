@@ -30,7 +30,7 @@ COMMANDS = ('play', 'home', 'connect', 'disconnect', 'dry', 'rain',
 CAPTURE_TOLERANCE_VALUES = 768
 CAPTURE = re.compile(r'CAPTURE (take-\d{3}\.wav) values=(\d+) nonzero=(\d+)')
 RECEIPT = re.compile(r'RECEIPT (dry|rain) generation=\d+ ticket=\d+ (APPLIED|UNCHANGED) acknowledged')
-TERMINAL_STATUS = re.compile(r'STATUS ready=(?:true|false) idle=(?:true|false) last_ack=(?:true|false) ticket=\d+ outcome=\d+ \(historical receipt; not live telemetry\)')
+TERMINAL_STATUS = re.compile(r'STATUS ready=(?:true|false) idle=(?:true|false) last_ack=(?:true|false) ticket=[0-9]+ outcome=[0-9]+ \(historical receipt; not live telemetry\)')
 ROOT = Path(__file__).resolve().parent.parent
 
 
