@@ -30,6 +30,7 @@ COMMANDS = ('play', 'home', 'connect', 'disconnect', 'dry', 'rain',
 CAPTURE_TOLERANCE_VALUES = 768
 CAPTURE = re.compile(r'CAPTURE (take-\d{3}\.wav) values=(\d+) nonzero=(\d+)')
 RECEIPT = re.compile(r'RECEIPT (dry|rain) generation=\d+ ticket=\d+ (APPLIED|UNCHANGED) acknowledged')
+TERMINAL_STATUS = re.compile(r'STATUS ready=(?:true|false) idle=(?:true|false) last_ack=(?:true|false) ticket=\d+ outcome=\d+ \(historical receipt; not live telemetry\)')
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -117,6 +118,12 @@ class Backend:
                 self.receipt = ''
                 self.notice = 'Uncorrelated receipt; disconnect and reconnect explicitly'
         elif line.startswith('STATUS ') and self.pending:
+            # Only the pinned console's complete status forms delimit a command.
+            # A malformed delimiter leaves stream ownership unknown; close it
+            # rather than publishing provisional audio or accepting more input.
+            if line != 'STATUS disconnected; no live telemetry' and not TERMINAL_STATUS.fullmatch(line):
+                self.fail('Malformed terminal status; outcome unknown; restart explicitly')
+                return
             self.connected = line.startswith('STATUS ready=true')
             if not self.connected:
                 self.receipt = ''
