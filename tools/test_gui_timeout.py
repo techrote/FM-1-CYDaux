@@ -10,16 +10,17 @@ from ecophon_tcp_gui import Desktop
 MOCK = r'''
 import sys, time, wave, struct
 from pathlib import Path
-out=Path(sys.argv[1]); mode=sys.argv[2]; active=False
+out=Path(sys.argv[1]); mode=sys.argv[2]; active=False; ticket=0
 print('COMMANDS play home connect disconnect dry rain capture status quit',flush=True)
 for line in sys.stdin:
     cmd=line.strip()
     with (out/'commands.txt').open('a') as f: f.write(cmd+'\n')
     if cmd=='quit': break
     if cmd=='connect':
-        active=True; print('LINK ready generation=1',flush=True)
+        active=True; ticket=0; print('LINK ready generation=1',flush=True)
     elif cmd=='rain':
-        print('RECEIPT rain generation=1 ticket=1 APPLIED acknowledged',flush=True)
+        ticket+=1
+        print(f'RECEIPT rain generation=1 ticket={ticket} APPLIED acknowledged',flush=True)
     elif cmd=='capture 100':
         with wave.open(str(out/'take-001.wav'),'wb') as w:
             w.setparams((2,2,44100,0,'NONE','not compressed'))
@@ -29,7 +30,10 @@ for line in sys.stdin:
         if mode=='eof': break
         time.sleep(10)
     elif cmd=='status':
-        print('STATUS ready=true (historical receipt)' if active else 'STATUS disconnected',flush=True)
+        if active and ticket:
+            print(f'STATUS ready=true idle=true last_ack=true ticket={ticket} outcome=3 (historical receipt; not live telemetry)',flush=True)
+        else:
+            print(f'STATUS ready={str(active).lower()} idle=true last_ack=false',flush=True)
 '''
 
 
@@ -67,7 +71,7 @@ def exercise(mode):
             # A delayed record already queued by the reader must not revive the terminal session.
             desktop.events.put('LINK ready generation=99')
             desktop.events.put('RECEIPT dry generation=1 ticket=2 APPLIED acknowledged')
-            desktop.events.put('STATUS ready=true (historical receipt)')
+            desktop.events.put('STATUS ready=true idle=true last_ack=true ticket=2 outcome=3 (historical receipt; not live telemetry)')
             until(lambda:desktop.events.empty())
             assert not desktop.ready and not desktop.connected and not desktop.pending
             assert desktop.receipt.get()=='No acknowledged receipt'

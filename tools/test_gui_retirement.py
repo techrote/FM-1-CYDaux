@@ -10,7 +10,7 @@ import wave
 
 
 def fixture(takes):
-    connected, generation, captures = False, 0, 0
+    connected, generation, captures, ticket = False, 0, 0, 0
     print('COMMANDS play home connect disconnect dry rain capture status quit', flush=True)
     for line in sys.stdin:
         cmd = line.strip()
@@ -18,11 +18,13 @@ def fixture(takes):
             log.write(cmd + '\n')
         if cmd == 'connect':
             generation += 1
+            ticket = 0
             connected = True
             print(f'LINK ready generation={generation}', flush=True)
         elif cmd == 'rain':
             assert connected
-            print(f'RECEIPT rain generation={generation} ticket=1 APPLIED acknowledged', flush=True)
+            ticket += 1
+            print(f'RECEIPT rain generation={generation} ticket={ticket} APPLIED acknowledged', flush=True)
         elif cmd == 'dry':
             assert connected
             connected = False
@@ -33,10 +35,13 @@ def fixture(takes):
             name = f'take-{captures:03}.wav'
             with wave.open(str(takes / name), 'wb') as wav:
                 wav.setnchannels(2); wav.setsampwidth(2); wav.setframerate(44100)
-                wav.writeframes(struct.pack('<4h', 10, 0, -10, 0))
-            print(f'CAPTURE {name} values=4 nonzero=2', flush=True)
+                wav.writeframes(struct.pack('<4h', 10, 0, -10, 0) * 2205)
+            print(f'CAPTURE {name} values=8820 nonzero=4410', flush=True)
         elif cmd == 'status':
-            print('STATUS ready=true idle=true' if connected else 'STATUS disconnected; no live telemetry', flush=True)
+            if connected and ticket:
+                print(f'STATUS ready=true idle=true last_ack=true ticket={ticket} outcome=3 (historical receipt; not live telemetry)', flush=True)
+            else:
+                print(f'STATUS ready={str(connected).lower()} idle=true last_ack=false', flush=True)
         elif cmd == 'home':
             return  # abrupt backend termination without LINK/STATUS
         elif cmd == 'quit':
