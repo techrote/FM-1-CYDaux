@@ -46,6 +46,9 @@ class Backend:
         self.notice = ''
         self.retirement = ''  # historical; reconnect cannot adjudicate an abandoned edit
         self.files = {}
+        self.pending_command = None
+        self.capture_files = {}
+        self.capture_contaminated = False
         self.capture_ms = None
         self.gate = AuditionGate(self)
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -66,6 +69,8 @@ class Backend:
     def fail(self, reason):
         self.ready = self.connected = self.pending = False
         self.closed = True
+        self.pending_command = None
+        self.capture_files.clear()
         self.capture_ms = None
         self.receipt = ''
         self.status = reason
@@ -85,6 +90,17 @@ class Backend:
                     self.fail('Target exited; no live state; no automatic replay')
 
     def consume(self, line):
+        # An unsolicited receipt cannot advance the session ticket, even when
+        # its generation and ticket would otherwise be the next valid pair.
+        if RECEIPT.fullmatch(line) and self.pending_command not in ('rain', 'dry'):
+            self.gate.generation, self.gate.receipt = None, None
+            self.receipt = ''
+            self.notice = 'Unsolicited receipt; disconnect and reconnect explicitly'
+            self.retirement = self.notice
+            if self.capture_ms is not None:
+                self.capture_contaminated = True
+                self.capture_files.clear()
+            return
         self.gate.observe(line)
         if line.startswith('COMMANDS '):
             self.ready = True
@@ -104,7 +120,13 @@ class Backend:
             self.connected = line.startswith('STATUS ready=true')
             if not self.connected:
                 self.receipt = ''
+            # Do not expose provisional WAVs to /state or /takes until the
+            # command delimiter, and discard the entire contaminated batch.
+            if not self.capture_contaminated:
+                self.files.update(self.capture_files)
+            self.capture_files.clear()
             self.pending = False
+            self.pending_command = None
             self.capture_ms = None
             self.status = line
         elif line.startswith('REFUSED '):
@@ -112,6 +134,8 @@ class Backend:
             if line.startswith(('REFUSED intervention outcome unknown:', 'REFUSED discovery retired:')):
                 self.retirement = line
         elif (match := CAPTURE.fullmatch(line)):
+            if self.capture_contaminated:
+                return
             name, count, nonzero = match.groups()
             count, nonzero = int(count), int(nonzero)
             if (self.capture_ms is None or
@@ -120,7 +144,8 @@ class Backend:
                 return
             path = self.takes / name
             try:
-                if name in self.files or not 0 < count <= 100000 or not 0 <= nonzero <= count or path.is_symlink():
+                if (name in self.files or name in self.capture_files or not 0 < count <= 100000
+                        or not 0 <= nonzero <= count or path.is_symlink()):
                     raise ValueError('Invalid or duplicate capture')
                 if path.stat().st_size > 201000:
                     raise ValueError('Oversize WAV')
@@ -131,7 +156,7 @@ class Backend:
                     pcm = wav.readframes(wav.getnframes())
                 if len(pcm) != count*2 or sum(v != 0 for (v,) in struct.iter_unpack('<h', pcm)) != nonzero:
                     raise ValueError('Invalid PCM data')
-                self.files[name] = (payload, count, nonzero)
+                self.capture_files[name] = (payload, count, nonzero)
             except (OSError, EOFError, ValueError, wave.Error):
                 self.notice = 'Capture failed verification'
 
@@ -148,6 +173,9 @@ class Backend:
                 raise RuntimeError('Connect explicitly first')
             self.remaining -= 1
             self.pending = True
+            self.pending_command = cmd
+            self.capture_files.clear()
+            self.capture_contaminated = False
             self.capture_ms = int(cmd.split()[1]) if cmd.startswith('capture ') else None
             self.notice = ''
             try:
