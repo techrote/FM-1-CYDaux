@@ -1,7 +1,7 @@
 # CYDaux Companion Studio
 
 This evaluator runs the actual shared C++ CYD controller, renderer and touch
-handling together with four real portable instrument engines. You can select
+handling together with five real portable instrument engines. You can select
 an instrument, play notes, change its sound, draw an XY gesture, edit a local
 step sequence and hear the resulting native-engine audio in your browser.
 
@@ -40,16 +40,20 @@ and notices; the repository contains the complete companion build.
 ## First sound
 
 1. Select **Xenoresonator**, **ZaaggenZ** or **Grimoire** in the instrument
-   dropdown. The studio selects and connects its native endpoint.
+   dropdown. The studio selects and connects its native endpoint. For the other
+   two engines, open the dedicated Chronomorph or Ecophon native editor instead.
 2. Click **Enable sound**. Browser policy requires this user gesture before
    audio can start. Begin at a comfortable listening level.
-3. Focus the display and hold **Space**, or hold its **NOTE** control. Release
+3. For Chronomorph or Ecophon, tap **START** in the native editor; use its
+   **STOP** or **Panic** control to stop. For the other three engines, focus the
+   display and hold **Space**, or hold its **NOTE** control. Release
    the key or pointer to release the note. Xenoresonator makes short percussive
    sounds; ZaaggenZ supports sustained notes.
-4. Drag a control on **Play**. The displayed returned values have a **NATIVE**
-   origin because they come from the actual portable engine.
-5. Open **XY**, hold or sweep the pad, then try **Steps** and **Presets**.
-   **Panic** silences the engine and clears scheduled browser sound immediately.
+4. In the common profile view, drag a control on **Play**, then try **XY**,
+   **Steps** and **Presets**. For the dedicated editors, use their local
+   controls described below. Values labelled **NATIVE** come from the actual
+   portable engine.
+5. **Panic** silences the engine and clears scheduled browser sound immediately.
 
 The six navigation buttons correspond to keyboard digits 1–6 when the display
 is focused. The local step sequencer sends ordinary note performance through
@@ -91,6 +95,11 @@ Open MACROS and tap ROT ALL -1 or ROT ALL +1 to circularly shift each lane's act
   mono. Three full-width pattern masks, tempo, warp, variation and clock state
   are actual local engine controls and observations.
 
+- **Ecophon Native:** the pinned VIBEWARE acoustic habitat engine, 24 kHz mono.
+  Four resource patches, eight possible agent slots, fertility/pressure XY,
+  sharing, Freeze and DRY/RAIN interventions operate on actual local state.
+  This is a native host engine, not the FM-1 virtual target.
+
 The browser plays PCM produced by these C engines. It contains no substitute
 JavaScript synthesizer. It performs playback-rate conversion through Web Audio.
 The scheduling display shows this desktop player's current buffered audio and
@@ -119,8 +128,8 @@ USB bridge have their own installation and acceptance procedures.
 `manifest.json` identifies the exact source revision and hashes the delivered
 files. `THIRD_PARTY.md`, `licenses/` and `third_party/` retain the engine source,
 license identities and exact upstream pins. Original ZaaggenZ code is MIT;
-Xenoresonator, Grimoire and Chronomorph retain their owner-provided unspecified
-license identities. No new permissive grant is asserted for those engines.
+Xenoresonator, Grimoire, Chronomorph and Ecophon retain their owner-provided
+unspecified license identities. No new permissive grant is asserted for those engines.
 
 Passing this evaluator establishes software behavior for the named build. It
 does not establish physical CYD display/touch behavior, FM-1 installation,
@@ -133,3 +142,20 @@ Source and complete development instructions:
 
 ### Ecophon (native-only habitat)
 Open Ecophon native habitat, enable sound, then tap START. Four patch resource bars and eight possible agent slots reflect actual local core state. XY maps fertility/pressure at 0–255; sharing is a separate slider. Freeze suppresses ecology interactions, not resource replenishment or PCM; STOP/Panic pauses model time. DRY and RAIN apply the existing Habitat Arc drought/recovery control triples immediately on a completed tap, without resetting the population or starting/stopping audio. They cancel an active arc and preserve Freeze; highlighted buttons describe the current control values, not a new preset or device receipt. Presets reset and stop. No FM-1 endpoint, device telemetry or physical qualification is implied.
+
+## Actual Ecophon: separate paired virtual target
+
+The extracted Windows and Linux native packages do not provide the paired
+FM-1 route. For the actual virtual target, use the full matching Linux source
+checkout with its pinned build prerequisites:
+
+```sh
+python3 simulator/run.py --actual-ecophon
+```
+
+See `docs/ECOPHON-DESKTOP.md` and `docs/ECOPHON-OWNER-CONSOLE.md` in that
+checkout. PLAY and HOME are local target controls; CONNECT explicitly before
+DRY/RAIN. Captures are finite step-clock stereo WAVs, not continuous streaming.
+The native habitat above is separate: its local engine state and PCM are not
+FM-1 telemetry or target qualification. No physical or installable firmware
+route is included. Use an exact qualified source and retain its dependency pins.
