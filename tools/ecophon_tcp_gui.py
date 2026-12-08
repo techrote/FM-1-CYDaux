@@ -35,6 +35,7 @@ class Desktop:
         self.command_timeout = 120.0
         self.command_deadline = None
         self.capture_request = None
+        self.edit_request = None
         self.remaining = 120
         self.files = {}
         self.generation, self.last_ticket = None, 0
@@ -77,9 +78,14 @@ class Desktop:
     def send(self, cmd):
         if cmd not in COMMANDS or not self.ready or self.pending or self.closed or self.closing or not self.remaining:
             return False
-        if cmd in ('rain', 'dry') and not self.connected:
+        if cmd in ('rain', 'dry') and (not self.connected or self.generation is None):
             return False
         self.pending = True
+        self.edit_request = (dict(gesture=cmd, generation=self.generation,
+                                  ticket=self.last_ticket+1, ack=None, invalid=False)
+                             if cmd in ('rain', 'dry') and self.audition is None else None)
+        if self.edit_request is not None:
+            self.receipt.set('Waiting for correlated intervention receipt')
         self.capture_request = (dict(ms=int(cmd.split()[1]), take=None, invalid=False)
                                 if cmd.startswith('capture ') else None)
         self.command_deadline = time.monotonic() + self.command_timeout
@@ -159,11 +165,30 @@ class Desktop:
         self.listbox.insert('end', f'{name} | {count/88200:.3f} s | {nonzero}/{count} nonzero')
         if a is not None: a['take'] = name
 
+    def finish_edit(self, status):
+        request, self.edit_request = self.edit_request, None
+        if request is None:
+            return
+        match = ACK_STATUS.fullmatch(status)
+        if (not request['invalid'] and request['ack'] is not None and
+                self.closing is None and self.connected and
+                self.generation == request['generation'] and match is not None and
+                int(match[1]) == request['ticket'] and
+                int(match[2]) == (3 if request['ack'] == 'APPLIED' else 4)):
+            self.last_ticket = request['ticket']
+            self.receipt.set(f"RECEIPT {request['gesture']} generation={request['generation']} "
+                             f"ticket={request['ticket']} {request['ack']} acknowledged")
+            return
+        self.generation = None
+        self.receipt.set('No correlated intervention receipt')
+        self.notice.set('Intervention outcome uncorrelated; disconnect and reconnect explicitly; no replay')
+
     def fail_command(self, reason):
         # A sent command cannot be undone. Retire this local evaluator rather
         # than accept late records or replay a possibly applied intervention.
         self.failed = True
         self.capture_request = None
+        self.edit_request = None
         self.audition = None
         self.generation = None
         self.ready = self.connected = self.pending = False
@@ -179,6 +204,7 @@ class Desktop:
         if line is None:
             self.closed = True
             self.capture_request = None
+            self.edit_request = None
             self.audition = None
             self.generation = None
             if self.pending and self.closing is None:
@@ -196,15 +222,31 @@ class Desktop:
         elif (m := READY.fullmatch(line)):
             self.generation, self.last_ticket = int(m[1]), 0
             if self.audition is not None: self.audition['invalid'] = True
+            if self.edit_request is not None: self.edit_request['invalid'] = True
             self.connected = True
             self.receipt.set('No acknowledged receipt in this generation')
         elif line.startswith(('LINK disconnected', 'LINK idle retirement')):
             self.generation = None
             if self.audition is not None: self.audition['invalid'] = True
+            if self.edit_request is not None: self.edit_request['invalid'] = True
             self.connected = False
             self.receipt.set('Session retired; previous receipts historical')
         elif (m := RECEIPT.fullmatch(line)):
             fresh = (int(m[2]) == self.generation and int(m[3]) == self.last_ticket+1)
+            if self.edit_request is not None:
+                request = self.edit_request
+                if (self.pending and fresh and request['ack'] is None and
+                        (m[1], int(m[2]), int(m[3])) ==
+                        (request['gesture'], request['generation'], request['ticket'])):
+                    request['ack'] = m[4]
+                else:
+                    request['invalid'] = True
+                return
+            if self.audition is None:
+                self.generation = None
+                self.receipt.set('No correlated intervention receipt')
+                self.notice.set('Unsolicited receipt; disconnect and reconnect explicitly')
+                return
             if fresh:
                 self.last_ticket = int(m[3])
                 self.receipt.set(line)
@@ -223,9 +265,11 @@ class Desktop:
             self.pending = False
             self.command_deadline = None
             self.status.set(line)
+            self.finish_edit(line)
             self.finish_capture(line)
             self.finish_audition(line)
         elif line.startswith('REFUSED '):
+            if self.edit_request is not None: self.edit_request['invalid'] = True
             if self.capture_request is not None: self.capture_request['invalid'] = True
             if self.audition is not None: self.audition['invalid'] = True
             if line.startswith(('REFUSED intervention outcome unknown:', 'REFUSED discovery retired:')):
@@ -268,6 +312,7 @@ class Desktop:
             return
         self.closing = time.monotonic()
         self.capture_request = None
+        self.edit_request = None
         self.audition = None
         self.ready = False
         try:
@@ -286,7 +331,7 @@ class Desktop:
             except queue.Empty: break
         for cmd, button in self.buttons.items():
             enabled = self.ready and not self.pending and not self.closed and self.closing is None and self.remaining
-            if cmd in ('dry', 'rain'): enabled = enabled and self.connected
+            if cmd in ('dry', 'rain'): enabled = enabled and self.connected and self.generation is not None
             if cmd.startswith('audition '):
                 enabled = enabled and self.connected and self.generation is not None and self.remaining >= 2
             button.configure(state='normal' if enabled else 'disabled')
