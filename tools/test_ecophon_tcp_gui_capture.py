@@ -8,7 +8,7 @@ source = Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name('eco
 spec=importlib.util.spec_from_file_location('candidate', source); mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 root=tk.Tk(); root.withdraw()
 rows=[]
-DIS='STATUS ready=false idle=true'
+DIS='STATUS disconnected; no live telemetry'
 ACK='STATUS ready=true idle=true last_ack=true ticket=1 outcome=3 (historical receipt; not live telemetry)'
 with tempfile.TemporaryDirectory(prefix='cydaux tk witness ') as directory:
     base=Path(directory)

@@ -50,12 +50,12 @@ cases = {
     'wrong-ticket': ([receipt(ticket=2)], status(ticket=2), False),
     'wrong-status-ticket': ([receipt()], status(ticket=2), False),
     'wrong-status-outcome': ([receipt()], status(outcome=4), False),
-    'missing-status-ack': ([receipt()], 'STATUS ready=true idle=true last_ack=false', False),
+    'missing-status-ack': ([receipt()], 'STATUS ready=true idle=true last_ack=false ticket=0 outcome=0 (historical receipt; not live telemetry)', False),
     'missing-receipt': ([], status(), False),
     'duplicate': ([receipt(), receipt()], status(), False),
     'refusal': ([receipt(), 'REFUSED intervention outcome unknown: timeout'], status(), False),
     'generation-change': ([receipt(), 'LINK ready generation=2'], status(), False),
-    'retired': ([receipt(), 'LINK disconnected'], 'STATUS ready=false idle=true', False),
+    'retired': ([receipt(), 'LINK disconnected'], 'STATUS disconnected; no live telemetry', False),
 }
 try:
     for gesture in ('dry', 'rain'):
@@ -82,9 +82,9 @@ try:
                 assert d.generation is None and not d.send(gesture)
                 assert d.remaining == 119
                 assert d.send('disconnect')
-                d.consume('LINK disconnected'); d.consume('STATUS ready=false idle=true')
+                d.consume('LINK disconnected'); d.consume('STATUS disconnected; no live telemetry')
                 assert d.send('connect')
-                d.consume('LINK ready generation=3'); d.consume('STATUS ready=true idle=true last_ack=false')
+                d.consume('LINK ready generation=3'); d.consume('STATUS ready=true idle=true last_ack=false ticket=0 outcome=0 (historical receipt; not live telemetry)')
                 assert d.send(gesture)
                 d.consume(receipt(gesture, generation=3)); d.consume(status())
                 assert d.generation == 3 and d.last_ticket == 1 and mod.RECEIPT.fullmatch(d.receipt.get())

@@ -41,7 +41,7 @@ def fixture(takes):
             if connected and ticket:
                 print(f'STATUS ready=true idle=true last_ack=true ticket={ticket} outcome=3 (historical receipt; not live telemetry)', flush=True)
             else:
-                print(f'STATUS ready={str(connected).lower()} idle=true last_ack=false', flush=True)
+                print('STATUS ready=true idle=true last_ack=false ticket=0 outcome=0 (historical receipt; not live telemetry)' if connected else 'STATUS disconnected; no live telemetry', flush=True)
         elif cmd == 'home':
             return  # abrupt backend termination without LINK/STATUS
         elif cmd == 'quit':

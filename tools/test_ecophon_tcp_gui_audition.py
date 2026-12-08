@@ -72,7 +72,7 @@ try:
                 ('missing', [], status(), False),
                 ('duplicate', [r, r], status(), False),
                 ('refused', [r, 'REFUSED intervention outcome unknown: timeout'], status(), False),
-                ('retired', [r, 'LINK disconnected'], 'STATUS ready=false idle=true', False),
+                ('retired', [r, 'LINK disconnected'], 'STATUS disconnected; no live telemetry', False),
             ]
             for name, records, terminal, good in cases:
                 d = desktop(takes)
@@ -112,10 +112,10 @@ try:
                 assert d.audition is None and not d.pending and d.remaining == 118
                 assert d.send('disconnect')
                 d.consume('LINK disconnected')
-                d.consume('STATUS ready=false idle=true')
+                d.consume('STATUS disconnected; no live telemetry')
                 assert d.send('connect')
                 d.consume('LINK ready generation=3')
-                d.consume('STATUS ready=true idle=true last_ack=false')
+                d.consume('STATUS ready=true idle=true last_ack=false ticket=0 outcome=0 (historical receipt; not live telemetry)')
                 assert d.start_audition(gesture)
                 d.consume(receipt(gesture, generation=3))
                 d.consume(status())

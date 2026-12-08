@@ -23,6 +23,8 @@ RECEIPT = re.compile(r'RECEIPT (rain|dry) generation=(\d+) ticket=(\d+) (APPLIED
 READY = re.compile(r'LINK ready generation=(\d+)')
 ACK_STATUS = re.compile(r'STATUS ready=true idle=true last_ack=true ticket=(\d+) outcome=(\d+) \(historical receipt; not live telemetry\)')
 
+TERMINAL_STATUS = re.compile(r'STATUS ready=(?:true|false) idle=(?:true|false) last_ack=(?:true|false) ticket=\d+ outcome=\d+ \(historical receipt; not live telemetry\)')
+
 class Desktop:
     def __init__(self, root, argv, takes):
         self.root, self.takes = root, Path(takes)
@@ -262,6 +264,10 @@ class Desktop:
                     self.generation = None
                     self.receipt.set('No correlated intervention receipt')
         elif line.startswith('STATUS '):
+            if (self.pending and line != 'STATUS disconnected; no live telemetry'
+                    and not TERMINAL_STATUS.fullmatch(line)):
+                self.fail_command('Malformed terminal status; outcome unknown; no replay; restart explicitly')
+                return
             self.connected = line.startswith('STATUS ready=true')
             if not self.connected:
                 self.generation = None

@@ -41,7 +41,7 @@ def backend(takes, position, kind):
             if captures == 2 and position == 'after':
                 print(receipt, flush=True)
         elif cmd == 'status':
-            print(f'STATUS ready={str(connected).lower()} idle=true last_ack=false', flush=True)
+            print('STATUS ready=true idle=true last_ack=false ticket=0 outcome=0 (historical receipt; not live telemetry)' if connected else 'STATUS disconnected; no live telemetry', flush=True)
         else:
             raise AssertionError(cmd)
 
