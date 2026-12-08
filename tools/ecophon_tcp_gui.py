@@ -122,6 +122,9 @@ class Desktop:
                       match is not None and int(match[1]) == a['ticket'] and
                       int(match[2]) == (3 if a['ack'] == 'APPLIED' else 4))
         if a['phase'] == 'edit' and correlated and self.closing is None:
+            self.last_ticket = a['ticket']
+            self.receipt.set(f"RECEIPT {a['gesture']} generation={a['generation']} "
+                             f"ticket={a['ticket']} {a['ack']} acknowledged")
             a['phase'] = 'capture'
             if self.send('capture 500'):
                 return
@@ -247,16 +250,15 @@ class Desktop:
                 self.receipt.set('No correlated intervention receipt')
                 self.notice.set('Unsolicited receipt; disconnect and reconnect explicitly')
                 return
-            if fresh:
-                self.last_ticket = int(m[3])
-                self.receipt.set(line)
-            if self.audition is not None:
-                a = self.audition
-                if (a['phase'] == 'edit' and fresh and a['ack'] is None and
-                        (m[1], int(m[2]), int(m[3])) == (a['gesture'], a['generation'], a['ticket'])):
-                    a['ack'] = m[4]
-                else:
-                    a['invalid'] = True
+            a = self.audition
+            if (self.pending and a['phase'] == 'edit' and fresh and a['ack'] is None and
+                    (m[1], int(m[2]), int(m[3])) == (a['gesture'], a['generation'], a['ticket'])):
+                a['ack'] = m[4]
+            else:
+                a['invalid'] = True
+                if a['phase'] == 'capture':
+                    self.generation = None
+                    self.receipt.set('No correlated intervention receipt')
         elif line.startswith('STATUS '):
             self.connected = line.startswith('STATUS ready=true')
             if not self.connected:
