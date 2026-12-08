@@ -145,11 +145,15 @@ def run(root, mock, mode, manual=False, compound=False):
             assert after['connected']==manual and after['receipt']==first['receipt']
             assert commands()==before+['capture 500','status'],'capture retried or extra command sent'
             assert get('/takes/'+t['name'])==saved,'earlier verified PCM changed'
-            expected=3 if mode=='capture-multiple' else 2 if mode=='capture-mixed' else 1
-            assert len(after['takes'])==expected,after
+            assert len(after['takes'])==1,after
+            for path in takes.glob('take-*.wav'):
+                if path.name == t['name']: continue
+                try: get('/takes/'+path.name)
+                except HTTPError as e: assert e.code==404
+                else: raise AssertionError('Rejected transaction WAV advertised as verified')
             # No automatic retry; the owner may explicitly issue a new capture.
             send('home'); recovered=send('capture 1000')
-            assert len(recovered['takes'])==expected+1 and recovered['takes'][-1]['nonzero']==0
+            assert len(recovered['takes'])==2 and recovered['takes'][-1]['nonzero']==0
             assert recovered['takes'][-1]['values']==88200
             assert get('/takes/'+t['name'])==saved
             print('HTTP',mode,'connected' if manual else 'standalone','PASS',flush=True)

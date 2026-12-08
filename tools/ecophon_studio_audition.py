@@ -54,22 +54,24 @@ class AuditionGate:
                 return self.backend._command(cmd)
             return self._audition(cmd.split()[1])
         finally:
+            # Retire all uncommitted candidates before another owner can enter.
+            with self.backend.cv:
+                self.backend.capture_files.clear()
             self.owner.release()
 
     def _manual_capture(self, cmd):
         b = self.backend
         with b.cv:
-            before = set(b.files)
-            # The condition uses an RLock; the backend wait releases it for
-            # the reader. Hold it across the before/after snapshots so the
-            # same serialized command owns the capture result.
+            # Hold the RLock across the wait and acceptance; the reader can
+            # stage bytes, but neither HTTP GET nor STATUS can publish them.
             capture = b._command(cmd)
-            added = set(b.files) - before
-            if len(added) != 1 or capture['notice'] or capture['closed']:
+            if (len(b.capture_files) != 1 or capture['notice'] or capture['closed']
+                    or b.capture_contaminated):
                 detail = f" ({capture['notice']})" if capture['notice'] else ''
                 b.notice = 'Capture not verified; no automatic retry' + detail
                 raise RuntimeError(b.notice)
-            return capture
+            b.files.update(b.capture_files)
+            return b.snapshot()
 
     def _manual_edit(self, gesture):
         b = self.backend
@@ -116,14 +118,13 @@ class AuditionGate:
                     b.retirement = b.notice
                 raise RuntimeError('Audition edit not correlated; no capture, replay or automatic reconnect')
             b.receipt = f'RECEIPT {gesture} generation={generation} ticket={ticket} {receipt[3]} acknowledged'
-        capture = b._command('capture 500')
-        with b.cv:
-            added = set(b.files) - before
-            if (len(added) != 1 or self.receipt != receipt
+            capture = b._command('capture 500')
+            if (len(b.capture_files) != 1 or b.capture_contaminated or self.receipt != receipt
                     or not self._correlated(capture, generation, ticket, receipt[3])):
                 raise RuntimeError('Audition capture not correlated; no edit replay')
-            name = added.pop()
+            name = next(iter(b.capture_files))
             self.labels[name] = f'{gesture.upper()} {receipt[3]}'
+            b.files.update(b.capture_files)
             b.notice = f'{self.labels[name]} | {name} verified; step-clock audition'
             return b.snapshot()
 

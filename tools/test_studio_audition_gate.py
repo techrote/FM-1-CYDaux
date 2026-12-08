@@ -12,6 +12,8 @@ class Fixture:
         self.status = ''
         self.notice = ''
         self.files = {}
+        self.capture_files = {}
+        self.capture_contaminated = False
         self.calls = []
         self.mode = mode
         self.entered, self.release = threading.Event(), threading.Event()
@@ -44,7 +46,7 @@ class Fixture:
             self.status = f'STATUS ready=true idle=true last_ack=true ticket={n} outcome={3 if cmd == "rain" else 4} (historical receipt; not live telemetry)'
         elif cmd == 'capture 500':
             if self.mode != 'missing':
-                self.files[f'take-{len(self.files)+1:03}.wav'] = object()
+                self.capture_files[f'take-{len(self.files)+1:03}.wav'] = object()
             if self.mode == 'capture-retired':
                 self.connected = False
                 self.gate.observe('LINK disconnected')
@@ -72,7 +74,7 @@ def main():
         b = Fixture(mode)
         refused(lambda: b.gate.execute('audition rain'))
         assert b.calls == (['rain', 'capture 500'] if mode in ('missing', 'capture-retired') else ['rain']), mode
-        assert not b.gate.labels
+        assert not b.gate.labels and not b.files and not b.capture_files
     b = Fixture('concurrent')
     errors = []
     def run():

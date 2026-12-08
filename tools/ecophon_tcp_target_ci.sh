@@ -67,6 +67,7 @@ if [[ "$MODE" == "ci" ]]; then
     timeout 60 python3 "$CYD_ROOT/tools/test_studio_manual_receipt.py" 2>&1 | tee "$RES/studio-manual-receipt-component.txt"
     timeout 60 python3 "$CYD_ROOT/tools/test_studio_audition_http.py" 2>&1 | tee "$RES/studio-audition-http-component.txt"
     timeout 60 python3 "$CYD_ROOT/tools/test_studio_capture_receipt.py" 2>&1 | tee "$RES/studio-capture-receipt-component.txt"
+    timeout 60 python3 "$CYD_ROOT/tools/test_studio_atomic_capture.py" 2>&1 | tee "$RES/studio-atomic-capture-component.txt"
     timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_gui_audition.py" 2>&1 | tee "$RES/gui-audition-component.txt"
     timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_ecophon_tcp_gui_capture.py" 2>&1 | tee "$RES/gui-capture-correlation-component.txt"
     timeout 60 xvfb-run -a python3 "$CYD_ROOT/tools/test_ecophon_tcp_gui_edit.py" 2>&1 | tee "$RES/gui-edit-correlation-component.txt"

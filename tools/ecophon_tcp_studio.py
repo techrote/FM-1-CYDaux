@@ -120,11 +120,10 @@ class Backend:
             self.connected = line.startswith('STATUS ready=true')
             if not self.connected:
                 self.receipt = ''
-            # Do not expose provisional WAVs to /state or /takes until the
-            # command delimiter, and discard the entire contaminated batch.
-            if not self.capture_contaminated:
-                self.files.update(self.capture_files)
-            self.capture_files.clear()
+            # STATUS ends console I/O, not the Studio transaction. Only the
+            # command owner may publish the provisional batch after validation.
+            if self.capture_contaminated:
+                self.capture_files.clear()
             self.pending = False
             self.pending_command = None
             self.capture_ms = None
@@ -159,6 +158,8 @@ class Backend:
                 self.capture_files[name] = (payload, count, nonzero)
             except (OSError, EOFError, ValueError, wave.Error):
                 self.notice = 'Capture failed verification'
+        elif line.startswith('CAPTURE '):
+            self.notice = 'Capture failed verification'
 
     def command(self, cmd):
         return self.gate.execute(cmd)

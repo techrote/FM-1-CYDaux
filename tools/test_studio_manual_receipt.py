@@ -2,7 +2,7 @@ import threading
 from ecophon_studio_audition import AuditionGate
 class Fixture:
     def __init__(self, mode):
-        self.cv=threading.Condition(); self.ready=self.connected=True; self.pending=self.closed=False; self.remaining=10; self.status=''; self.notice=''; self.receipt=''; self.files={}; self.calls=[]; self.mode=mode; self.gate=AuditionGate(self); self.gate.observe('LINK ready generation=1')
+        self.cv=threading.Condition(); self.ready=self.connected=True; self.pending=self.closed=False; self.remaining=10; self.status=''; self.notice=''; self.receipt=''; self.files={}; self.capture_files={}; self.capture_contaminated=False; self.calls=[]; self.mode=mode; self.gate=AuditionGate(self); self.gate.observe('LINK ready generation=1')
     def snapshot(self):
         return dict(connected=self.connected,closed=self.closed,notice=self.notice,status=self.status,receipt=self.receipt)
     def _command(self,cmd):
@@ -20,7 +20,7 @@ class Fixture:
             self.connected=False; self.gate.observe('LINK disconnected');self.status='STATUS disconnected; no live telemetry'
         elif cmd=='connect':
             if not self.connected: self.connected=True;self.gate.observe('LINK ready generation=2');self.mode='ok'
-        elif cmd=='capture 500': self.files['take-001.wav']=object()
+        elif cmd=='capture 500': self.capture_files['take-001.wav']=object()
         return self.snapshot()
 def refused(fn):
     try:fn()
