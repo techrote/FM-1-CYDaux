@@ -246,6 +246,8 @@ class Desktop:
                     request['invalid'] = True
                 return
             if self.audition is None:
+                if self.capture_request is not None:
+                    self.capture_request['invalid'] = True
                 self.generation = None
                 self.receipt.set('No correlated intervention receipt')
                 self.notice.set('Unsolicited receipt; disconnect and reconnect explicitly')
