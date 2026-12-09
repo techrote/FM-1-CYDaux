@@ -17,6 +17,19 @@ import population_virtual_usb as witness
 # Pinned PLATFORM #58 cyd_endpoint.h: lease 1500 ms. A TCP drop or
 # panic does not disconnect USB. Allow 10 ms of virtual clock margin.
 RECONNECT_GUARD_MS = 1510
+FRAME_HEADER = b"P6\n320 240\n255\n"
+FRAME_SIZE = len(FRAME_HEADER) + 320 * 240 * 3
+
+
+def verify_framebuffer(path):
+    """Require a complete native RGB8 capture, not just a successful ACK."""
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(FRAME_SIZE + 1)
+    except OSError as exc:
+        raise RuntimeError(f"cannot read framebuffer: {path}") from exc
+    witness.require(len(data) == FRAME_SIZE and data.startswith(FRAME_HEADER),
+                    f"invalid framebuffer: {path}")
 
 
 class SimulatorRoute:
@@ -58,6 +71,10 @@ class SimulatorRoute:
         state = json.loads(self.client.read())
         self.trace.append({"command": line, "state": state})
         witness.require(state["ok"], repr(state))
+        parts = line.split(None, 1)
+        if parts and parts[0] == "frame":
+            witness.require(len(parts) == 2, "frame requires a path")
+            verify_framebuffer(Path(parts[1]))
         return state
 
     def sync(self):
