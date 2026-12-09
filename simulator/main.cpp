@@ -225,6 +225,8 @@ class Simulator {
           const char bytes[2]={static_cast<char>(sample&255u),static_cast<char>(sample>>8u)};
           output.write(bytes,2);
         }
+        // Close explicitly so buffered write/close failure cannot return success.
+        output.close();
         if(!output)throw std::runtime_error("cannot write PCM");
       }else if(name=="echo") {
         std::string mode;stream>>mode;
