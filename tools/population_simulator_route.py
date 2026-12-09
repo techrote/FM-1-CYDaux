@@ -204,6 +204,72 @@ class SimulatorRoute:
                     self.stack.close()
 
 
+def bounded_decimal(token, maximum):
+    if not token.isascii() or not token.isdecimal():
+        return None
+    digits = token.lstrip("0") or "0"
+    if len(digits) > len(str(maximum)):
+        return None
+    value = int(digits)
+    return value if value <= maximum else None
+
+
+def run_interactive(route):
+    session = 71
+    route.connect(session)
+    print("Touch: tap/down/move/up X Y; advance MS; frame; state; drop; reconnect; quit")
+    print("Virtual time advances on MIDI, advance, or explicit reconnect lease expiry; WAVs are target excerpts.")
+    while True:
+        try:
+            parts = input("CYDaux> ").split()
+        except EOFError:
+            break
+        if not parts:
+            continue
+        command = parts[0]
+        if command == "advance":
+            ms = bounded_decimal(parts[1], 2000) if len(parts) == 2 else None
+            if ms is None or ms == 0:
+                print("Advance requires one integer in 1..2000 ms.")
+                continue
+            print(route.advance(ms))
+            if route.sock is not None:
+                print(route.drain())
+        elif command in ("tap", "down", "move", "up"):
+            x = bounded_decimal(parts[1], 319) if len(parts) == 3 else None
+            y = bounded_decimal(parts[2], 239) if len(parts) == 3 else None
+            if x is None or y is None:
+                print("Touch requires integer X (0..319) and Y (0..239).")
+                continue
+            print(route.command(f"{command} {x} {y}"))
+            if route.sock is not None:
+                print(route.drain())
+        elif command in ("quit", "drop", "reconnect", "frame", "cancel", "state"):
+            if len(parts) != 1:
+                print(f"{command} accepts no arguments.")
+                continue
+            if command == "quit":
+                break
+            if command == "drop":
+                route.retire()
+            elif command == "reconnect":
+                if route.sock is not None:
+                    print("Already connected; use drop before reconnect.")
+                    continue
+                session += 1
+                print(route.connect(session))
+                if route.lease_wait is not None:
+                    print({"lease_wait": route.lease_wait})
+            elif command == "frame":
+                print(route.command("frame " + str(route.out / "screen.ppm")))
+            else:
+                print(route.command(command))
+                if route.sock is not None:
+                    print(route.drain())
+        else:
+            print("Unknown command; use documented commands only.")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--simulator", type=Path, required=True)
@@ -217,40 +283,7 @@ def main():
         images = witness.extract(args.artifact, Path(tmp))
         with SimulatorRoute(args.simulator.resolve(), args.usb.resolve(),
                             images[args.profile], args.profile, args.out) as route:
-            session = 71
-            route.connect(session)
-            print("Touch: tap/down/move/up X Y; advance MS; frame; state; drop; reconnect; quit")
-            print("Virtual time advances on MIDI, advance, or explicit reconnect lease expiry; WAVs are target excerpts.")
-            while True:
-                try:
-                    line = input("CYDaux> ").strip()
-                except EOFError:
-                    break
-                if line == "quit":
-                    break
-                if line == "drop":
-                    route.retire()
-                    continue
-                if line == "reconnect":
-                    session += 1
-                    print(route.connect(session))
-                    if route.lease_wait is not None:
-                        print({"lease_wait": route.lease_wait})
-                    continue
-                if line == "frame":
-                    print(route.command("frame " + str(route.out / "screen.ppm")))
-                    continue
-                if line.startswith("advance "):
-                    print(route.advance(int(line.split()[1])))
-                    if route.sock is not None:
-                        print(route.drain())
-                    continue
-                if line.split()[:1] in (["tap"], ["down"], ["move"], ["up"], ["cancel"], ["state"]):
-                    print(route.command(line))
-                    if route.sock is not None:
-                        print(route.drain())
-                    continue
-                print("Unknown command; use documented commands only.")
+            run_interactive(route)
 
 
 if __name__ == "__main__":
