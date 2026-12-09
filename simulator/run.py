@@ -163,15 +163,17 @@ class Engine:
             raise ValueError("Audio block must contain 1..4096 frames")
         with self.lock:
             self._advance()
-            self.last_audio = time.monotonic()
             state = self._request(f"audio {frames} {self.audio_path}")
             data = self.audio_path.read_bytes()
             if len(data) != frames * 2:
                 raise RuntimeError("Native audio block has an invalid size")
             self.audio_serial = (self.audio_serial + 1) & 0xffffffff
             audio = state["audio"]
-            return struct.pack("<4sIIIII", b"CYDA", 1, audio["sampleRate"],
-                               audio["generation"], self.audio_serial, frames) + data
+            block = struct.pack("<4sIIIII", b"CYDA", 1, audio["sampleRate"],
+                                audio["generation"], self.audio_serial, frames) + data
+            # Failed native requests or invalid PCM do not renew the lease.
+            self.last_audio = time.monotonic()
+            return block
 
     def frame(self) -> bytes:
         with self.lock:
