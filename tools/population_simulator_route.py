@@ -129,17 +129,26 @@ class SimulatorRoute:
             if self.client is not None and self.generation and self.client.p.poll() is None:
                 self.command(f"lost {self.generation}")
         finally:
-            if self.stream is not None:
-                self.stream.close()
+            try:
+                if self.stream is not None:
+                    self.stream.close()
+            except BaseException:
+                # A failed makefile close can retain the descriptor even after
+                # socket.close(). End the connection before releasing ownership.
+                try:
+                    self.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # Already disconnected; still attempt socket.close().
+                raise
+            finally:
                 self.stream = None
-            if self.sock is not None:
                 self.sock.close()
                 self.sock = None
-            if self.server is not None:
-                for _ in range(4):
-                    self.server.step(.01)
-                witness.require(self.server.client is None, "old socket not retired")
-                self.retired_at = self.endpoint.now
+                if self.server is not None:
+                    for _ in range(4):
+                        self.server.step(.01)
+                    witness.require(self.server.client is None, "old socket not retired")
+                    self.retired_at = self.endpoint.now
 
     def flush(self, expected=None, allow_empty=False):
         witness.require(self.sock is not None, "not connected")
