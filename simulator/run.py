@@ -155,7 +155,13 @@ class Engine:
         with self.lock:
             self._advance()
             if command == "audio-clock on":
+                # A redundant start neither renews the PCM lease nor resets
+                # the native sample-clock remainder.
+                if self.state.get("audio", {}).get("clockRunning"):
+                    return self.state
+                state = self._request(command)
                 self.last_audio = time.monotonic()
+                return state
             return self._request(command)
 
     def audio(self, frames: int = 1024) -> bytes:
