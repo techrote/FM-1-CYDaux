@@ -185,7 +185,9 @@ class Simulator {
           controller_.synchronizeNativeAudioClock();
           settle();
         }
-        sampleClock_=mode=="on";sampleRemainder_=0;
+        // A retried clock start must preserve fractional sample-clock time.
+        if(mode!="on"||!sampleClock_)sampleRemainder_=0;
+        sampleClock_=mode=="on";
         if(!sampleClock_){if(chronoMode_||ecoMode_)stopChrono();else{ui_.cancelTouch();controller_.dispatch({fm1::ActionType::Panic});}}
       }else if(name=="audio") {
         unsigned count=0;std::string path;
