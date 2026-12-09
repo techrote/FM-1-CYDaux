@@ -71,8 +71,9 @@ bool boundedDecimal(const std::string& token,unsigned maximum,unsigned& value) {
   value=0;
   for(char digit:token) {
     if(digit<'0'||digit>'9')return false;
-    value=value*10u+static_cast<unsigned>(digit-'0');
-    if(value>maximum)return false;
+    const uint64_t next=uint64_t(value)*10u+static_cast<unsigned>(digit-'0');
+    if(next>maximum)return false;
+    value=static_cast<unsigned>(next);
   }
   return true;
 }
@@ -485,9 +486,10 @@ class Simulator {
          std::cout<<"{\"ok\":true,\"quit\":true}"<<std::endl;
          break;
        } else if(command=="begin") {
-         std::string profile;
-         uint32_t g=0,id=0;
-         if(!(in>>profile>>g>>id)||(in>>extra)||
+         std::string profile,gToken,idToken;
+         unsigned g=0,id=0;
+         if(!(in>>profile>>gToken>>idToken)||(in>>extra)||
+            !boundedDecimal(gToken,UINT32_MAX,g)||!boundedDecimal(idToken,kCompanionSessionMask,id)||
             (profile!="chimeravox"&&profile!="semantic_herald"))
            throw std::runtime_error("begin needs profile generation session");
          if(!link.begin(profile=="chimeravox"?CandidateProfile::Chimeravox:CandidateProfile::Herald,
@@ -496,17 +498,18 @@ class Simulator {
          ui.cancelTouch();
          generation=g;
        } else if(command=="tick") {
-         uint32_t elapsed=0;
-         if(!(in>>elapsed)||elapsed>60000||(in>>extra))
+         std::string token;
+         unsigned elapsed=0;
+         if(!(in>>token)||(in>>extra)||!boundedDecimal(token,60000,elapsed))
            throw std::runtime_error("tick needs 0..60000 elapsed milliseconds");
          now+=elapsed;link.tick(now);
        } else if(command=="take") {
          if(in>>extra)throw std::runtime_error("take accepts no arguments");
          tx=link.take(now);
        } else if(command=="rx") {
-         uint32_t g=0;
-         std::string hex;
-         if(!(in>>g>>hex)||(in>>extra)||hex.empty()||hex.size()%2||
+         unsigned g=0;
+         std::string gToken,hex;
+         if(!(in>>gToken>>hex)||(in>>extra)||!boundedDecimal(gToken,UINT32_MAX,g)||hex.empty()||hex.size()%2||
             hex.size()>2*kMaxMidiBytes)
            throw std::runtime_error("rx needs generation and bounded hexadecimal frame");
          MidiMessage m{};
@@ -523,14 +526,17 @@ class Simulator {
          }
          reply=link.receive(g,m.data.data(),m.size,now);
        } else if(command=="lost"||command=="send-failed") {
-         uint32_t g=0;
-         if(!(in>>g)||(in>>extra))throw std::runtime_error("retirement needs generation");
+         std::string token;
+         unsigned g=0;
+         if(!(in>>token)||(in>>extra)||!boundedDecimal(token,UINT32_MAX,g))
+           throw std::runtime_error("retirement needs generation");
          if(g==generation)ui.cancelTouch();
          if(command=="lost")link.transportLost(g,now);
          else link.sendFailed(g,now);
        } else if(command=="tap"||command=="down"||command=="move"||command=="up") {
-         int x=0,y=0;
-         if(!(in>>x>>y)||(in>>extra)||x<0||x>=320||y<0||y>=240)
+         std::string xToken,yToken;
+         unsigned x=0,y=0;
+         if(!(in>>xToken>>yToken)||(in>>extra)||!boundedDecimal(xToken,319,x)||!boundedDecimal(yToken,239,y))
            throw std::runtime_error("touch outside 320x240");
          if(command=="tap") {
            ui.touch(TouchPhase::Down,x,y,link.model());
