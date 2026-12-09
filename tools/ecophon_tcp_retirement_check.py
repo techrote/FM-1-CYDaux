@@ -35,10 +35,34 @@ def wire(block, direction):
     return [bytes.fromhex(m[3].replace(',', ' ')) for line in block
             if (m := WIRE.fullmatch(line)) and m[1] == direction]
 
+def verify_discovery(block, generation):
+    # The scoped interactive console opens wire session 80 + generation,
+    # sequence zero. Require the actual first request and correlated Identity,
+    # in wire order before the console's ready marker, not just that marker.
+    ready = f'LINK ready generation={generation}'
+    require(block.count(ready) == 1, 'unique discovery readiness')
+    lines = [(i, WIRE.fullmatch(line)) for i, line in enumerate(block)
+             if line.startswith(('TX ', 'RX '))]
+    require(len(lines) == 2 and all(m for _, m in lines), 'exact discovery wire pair')
+    (ti, tx), (ri, rx) = lines
+    require(tx[1] == 'TX' and rx[1] == 'RX' and ti < ri < block.index(ready),
+            'discovery request/reply before readiness')
+    try:
+        request, reply = (bytes.fromhex(m[3].replace(',', ' ')) for m in (tx, rx))
+    except ValueError as exc:
+        raise AssertionError('malformed discovery bytes') from exc
+    header = bytes.fromhex('f0 7d 43 59 01 00')
+    correlation = bytes((80 + generation, 0, 0, 0, 0, 0))
+    require(request == header + b'\x01' + correlation + b'\x01\x08\xf7',
+            'first Ecophon Discover in fresh session')
+    require(reply == header + b'\x02' + correlation + b'\x06\x08\x01\x00\x00\x08\x02\xf7',
+            'correlated virtual Ecophon Identity')
+
+
 def verify(log, out):
     b = blocks(log)
     require('LOCAL PLAY' in b[0], 'standalone PLAY')
-    require('LINK ready generation=1' in b[1], 'initial discovery')
+    verify_discovery(b[1], 1)
     require('RECEIPT rain generation=1 ticket=1 APPLIED acknowledged' in b[2], 'initial applied intervention')
     require(any(x.startswith('WITNESS actual virtual cable reset ') for x in b[4]), 'actual reset marker')
     tx, rx = wire(b[4], 'TX'), wire(b[4], 'RX')
@@ -53,7 +77,7 @@ def verify(log, out):
     require(any(x.startswith('REFUSED intervention outcome unknown: correlated session retirement; no replay') for x in b[4]), 'truthful unknown outcome')
     require(not any(x.startswith('RECEIPT ') for x in b[4]), 'no invented receipt')
     require('REFUSED disconnected; connect first' in b[5] and not wire(b[5], 'TX') and not wire(b[5], 'RX'), 'no disconnected replay')
-    require('LINK ready generation=2' in b[6], 'explicit fresh generation')
+    verify_discovery(b[6], 2)
     require(not any(x.startswith('RECEIPT ') for x in b[6])
             and not any(len(frame) > 6 and frame[6] == 5 for frame in wire(b[6], 'TX')),
             'no automatic intervention on reconnect')

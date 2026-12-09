@@ -10,6 +10,16 @@ DOWN='STATUS disconnected; no live telemetry'
 TX='TX ms=1400 bytes=[f0, 7d, 43, 59, 01, 00, 05, 51, 00, 00, 00, 02, 00, 0c, 02, 00, 00, 00, 00, 01, 00, 00, 00, 01, 00, 00, f7]'
 RX='RX ms=1401 bytes=[f0, 7d, 43, 59, 01, 00, 09, 51, 00, 00, 00, 02, 00, 01, 03, f7]'
 BLOCKS=[['LOCAL PLAY',DOWN],['LINK ready generation=1',READY],['RECEIPT rain generation=1 ticket=1 APPLIED acknowledged',READY],['CAPTURE take-001.wav values=8704 nonzero=8704',READY],['WITNESS actual virtual cable reset ms=10',TX,RX,'LINK disconnected','REFUSED intervention outcome unknown: correlated session retirement; no replay; connect explicitly',DOWN],['REFUSED disconnected; connect first',DOWN],['LINK ready generation=2',READY],['RECEIPT dry generation=2 ticket=1 APPLIED acknowledged',READY],['CAPTURE take-002.wav values=8704 nonzero=8704',READY],['LOCAL HOME',DOWN],['CAPTURE take-003.wav values=8704 nonzero=0',DOWN]]
+# Canonical first-frame Discover/Identity pair from the scoped CY1 codec.
+def discovery(session):
+    prefix=f'f0, 7d, 43, 59, 01, 00'
+    correlation=f'{session:02x}, 00, 00, 00, 00, 00'
+    return [f'TX ms=100 bytes=[{prefix}, 01, {correlation}, 01, 08, f7]',
+            f'RX ms=101 bytes=[{prefix}, 02, {correlation}, 06, 08, 01, 00, 00, 08, 02, f7]']
+
+FIRST, FRESH = discovery(81), discovery(82)
+BLOCKS[1][:0] = FIRST
+BLOCKS[6][:0] = FRESH
 BASE='\n'.join(x for b in BLOCKS for x in b)+'\nEND virtual console; BUSY count=0\n'
 
 class TestVerifier(unittest.TestCase):
@@ -24,6 +34,28 @@ class TestVerifier(unittest.TestCase):
     def test_positive(self):
         self.assertEqual(COMMANDS[6:8], ('connect', 'dry'))
         verify(BASE,self.out)
+    def test_discovery_wire_evidence(self):
+        for generation, frames in ((1,FIRST),(2,FRESH)):
+            tx, rx = frames
+            ready=f'LINK ready generation={generation}'
+            pair=tx+'\n'+rx
+            for label, replacement in (
+                ('missing pair', ''), ('missing TX', rx), ('missing RX', tx),
+                ('duplicate RX', pair+'\n'+rx), ('reversed order', rx+'\n'+tx),
+                ('wrong discovery opcode', pair.replace('00, 01, '+f'{80+generation:02x}', '00, 03, '+f'{80+generation:02x}',1)),
+                ('wrong identity opcode', tx+'\n'+rx.replace('00, 02, '+f'{80+generation:02x}', '00, 09, '+f'{80+generation:02x}',1)),
+                ('wrong sequence', pair.replace('00, 00, 00, 00, 00, 01, 08','00, 00, 00, 01, 00, 01, 08',1)),
+                ('wrong instrument', pair.replace('01, 08, f7','01, 07, f7',1)),
+                ('wrong source', pair.replace('08, 02, f7','08, 03, f7',1)),
+                ('malformed wire', tx+'\n'+rx.replace('f7]','zz]')),
+                ('wrong version', pair.replace('43, 59, 01, 00','43, 59, 01, 01',1)),
+                ('ready before wire', ready+'\n'+pair),
+                ('wrong session', '\n'.join(discovery(82 if generation==1 else 81))),
+            ):
+                with self.subTest(generation=generation,case=label):
+                    changed=BASE.replace(pair+'\n'+ready, replacement+'\n'+ready if label!='ready before wire' else replacement,1)
+                    self.assertNotEqual(changed,BASE)
+                    with self.assertRaises(AssertionError): verify(changed,self.out)
     def test_unchanged_is_not_fresh_apply(self):
         with self.assertRaises(AssertionError): verify(BASE.replace('dry generation=2 ticket=1 APPLIED','dry generation=2 ticket=1 UNCHANGED'),self.out)
     def test_no_automatic_replay_on_reconnect(self):
