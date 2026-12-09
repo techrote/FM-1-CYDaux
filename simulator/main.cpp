@@ -193,6 +193,9 @@ class Simulator {
           throw std::runtime_error("audio needs 1..4096 frames");
         std::getline(stream>>std::ws,path);
         if(path.empty())throw std::runtime_error("audio requires a PCM filename");
+        // Reject an unavailable destination before consuming performance time.
+        std::ofstream output(std::filesystem::u8path(path),std::ios::binary);
+        if(!output)throw std::runtime_error("cannot open PCM path");
         settle();
         // The browser consumes this actual-core PCM. While audio is running,
         // audio frames own the controller clock; HTTP/UI wall time does not
@@ -217,8 +220,6 @@ class Simulator {
             now_+=elapsed;controller_.tick(now_);settle();
           }
         }
-        std::ofstream output(std::filesystem::u8path(path),std::ios::binary);
-        if(!output)throw std::runtime_error("cannot open PCM path");
         for(unsigned i=0;i<count;++i) {
           const uint16_t sample=static_cast<uint16_t>(audio_[i]);
           const char bytes[2]={static_cast<char>(sample&255u),static_cast<char>(sample>>8u)};
