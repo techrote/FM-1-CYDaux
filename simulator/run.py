@@ -228,6 +228,8 @@ def command_for_request(path: str, data: dict) -> str:
             raise ValueError("Unknown control")
         if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9_-]{1,32}", value):
             raise ValueError("Invalid control value")
+        if name == "preset" and (not re.fullmatch(r"[0-9]+", value) or int(value) > 127):
+            raise ValueError("Preset must be a decimal integer in 0..127")
         return f"{name} {value}"
     raise ValueError("Unknown endpoint")
 

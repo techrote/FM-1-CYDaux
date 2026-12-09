@@ -137,8 +137,14 @@ class Simulator {
       }else if(name=="panic") {
         if(chronoMode_||ecoMode_)stopChrono();else{ui_.cancelTouch();controller_.dispatch({fm1::ActionType::Panic});}
       }else if(name=="preset") {
+        std::string token,extra;
+        if(!(stream>>token)||(stream>>extra))throw std::runtime_error("preset needs 0..127");
         unsigned value=0;
-        if(!(stream>>value)||value>127)throw std::runtime_error("preset needs 0..127");
+        for(char digit:token){
+          if(digit<'0'||digit>'9')throw std::runtime_error("preset needs 0..127");
+          value=value*10u+static_cast<unsigned>(digit-'0');
+          if(value>127)throw std::runtime_error("preset needs 0..127");
+        }
         ui_.cancelTouch();controller_.dispatch({fm1::ActionType::SelectPreset,static_cast<int16_t>(value)});
       }else if(name=="parameter") {
         unsigned index=0,value=0;

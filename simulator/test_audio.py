@@ -62,6 +62,74 @@ class ActualInstrumentAudioTests(unittest.TestCase):
                 self.engine.command("panic")
             self.assertEqual(len(set(hashes)), count, instrument)
 
+    def test_preset_tokens_are_atomic_at_both_boundaries(self):
+        # Each take starts with a new actual native core, not a reset of an
+        # already rendered take. Invalid input must not select a preset or
+        # flush its generation; compare complete PCM against canonical 0/1.
+        def take(instrument, token, http, valid):
+            engine = Engine(self.binary)
+            server = thread = None
+            try:
+                engine.command("profile " + instrument)
+                engine.command("transport native")
+                before = engine.command("connect")
+                self.assertTrue(before["companionReady"])
+                engine.command("audio-clock on")
+                before = engine.command("state")
+                self.assertEqual(before["presetIndex"], 0)
+                if http:
+                    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_factory(engine))
+                    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+                    thread.start()
+                    request = Request(f"http://127.0.0.1:{server.server_port}/api/control",
+                                      json.dumps({"name": "preset", "value": token}).encode(),
+                                      {"Content-Type": "application/json"})
+                    if valid:
+                        with urlopen(request, timeout=3) as response:
+                            self.assertEqual(response.status, 200)
+                    else:
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(request, timeout=3)
+                        self.assertEqual(error.exception.code, 400)
+                        error.exception.close()
+                elif valid:
+                    engine.command("preset " + token)
+                else:
+                    with self.assertRaises(ValueError):
+                        engine.command("preset " + token)
+                after = engine.command("state")
+                self.assertEqual(after["presetIndex"], int(token) if valid else before["presetIndex"])
+                if not valid:
+                    self.assertEqual(after["presetName"], before["presetName"])
+                    self.assertEqual(after["audio"]["generation"], before["audio"]["generation"])
+                engine.command("note 48 100")
+                pcm = engine.audio(4096)[24:]
+                self.assertEqual(len(pcm), 8192)
+                self.assertNotEqual(pcm, bytes(8192))
+                engine.command("panic")
+                self.assertEqual(engine.audio(1024)[24:], bytes(2048))
+                return pcm
+            finally:
+                if server is not None:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=3)
+                engine.close()
+                # HTTP validation must reject before the native command is
+                # dispatched; the native process flags CLI command errors.
+                self.assertEqual(engine.process.returncode, 0 if http or valid else 1)
+
+        invalid = ("1junk", "1-2", "1_2", "128", "1.0", "+1", "-1", "1 2", "", "\u0661", "99999999999999999999999999999999")
+        for instrument in ("xenoresonator-native", "zaaggenz-native", "grimoire-native"):
+            zero, one = (take(instrument, str(i), False, True) for i in (0, 1))
+            self.assertNotEqual(zero, one)
+            for http in (False, True):
+                with self.subTest(instrument=instrument, http=http, token="0001"):
+                    self.assertEqual(take(instrument, "0001", http, True), one)
+                for token in invalid:
+                    with self.subTest(instrument=instrument, http=http, token=token):
+                        self.assertEqual(take(instrument, token, http, False), zero)
+
     def test_touch_changes_actual_audio_and_roundtrips_native_state(self):
         for instrument in ("xenoresonator-native", "zaaggenz-native", "grimoire-native"):
             self.connect(instrument)
