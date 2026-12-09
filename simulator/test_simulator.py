@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -220,6 +221,55 @@ class NativeIntegrationTests(unittest.TestCase):
             self.engine.frame_path = Path(directory) / "display with spaces \u00fc.ppm"
             self.assertEqual(self.engine.frame()[:8], b"\x89PNG\r\n\x1a\n")
             self.assertTrue(self.engine.frame_path.read_bytes().startswith(b"P6\n320 240\n255\n"))
+
+
+class NativeScriptEventTests(unittest.TestCase):
+    def test_malformed_note_and_parameter_tokens_preserve_performance(self):
+        binary = find_binary()
+        profiles = ("grimoire-native", "xenoresonator-native", "zaaggenz-native")
+        with tempfile.TemporaryDirectory(prefix="cyd event grammar ") as folder:
+            pcm_path = Path(folder) / "take.pcm"
+
+            def take(profile, held, command=None, refused=False):
+                commands = ["profile " + profile, "transport native", "connect", "audio-clock on"]
+                if held:
+                    commands.append("note 60 100")
+                if command is not None:
+                    commands.append(command)
+                commands += ["state", f"audio 4096 {pcm_path}", "quit"]
+                completed = subprocess.run([str(binary), "--stdio"], input="\n".join(commands) + "\n",
+                                           text=True, capture_output=True, timeout=10)
+                rows = [json.loads(line) for line in completed.stdout.splitlines()]
+                self.assertEqual(len(rows), len(commands), completed.stderr)
+                self.assertEqual(completed.returncode, int(refused), completed.stderr)
+                self.assertEqual([i for i, row in enumerate(rows) if not row["ok"]],
+                                 [len(commands) - 4] if refused else [])
+                self.assertEqual(rows[2]["audio"]["mode"], "native-engine")
+                state = rows[-3]
+                pcm = pcm_path.read_bytes()
+                self.assertEqual(len(pcm), 8192)
+                return ((state["noteHeld"], state["note"], state["velocity"], state["controls"],
+                         state["audio"]["generation"], state["midi"]), pcm)
+
+            for profile in profiles:
+                idle = take(profile, False)
+                held = take(profile, True)
+                self.assertFalse(idle[0][0])
+                self.assertTrue(held[0][0])
+                self.assertNotEqual(held[1], idle[1])
+                self.assertEqual(take(profile, False, "note 060 0100"), held)
+                self.assertEqual(take(profile, True, "note 060 00"), take(profile, True, "note 60 0"))
+                self.assertEqual(take(profile, True, "parameter 00 0127"), take(profile, True, "parameter 0 127"))
+                for active, command in (
+                    (False, "note 60 100junk"), (False, "note 60 100 extra"),
+                    (False, "note +60 100"), (False, "note 60 128"),
+                    (True, "note 60 0junk"), (True, "note 60 0 extra"),
+                    (True, "parameter 0 127junk"), (True, "parameter 0 127 extra"),
+                    (True, "parameter +0 127"), (True, "parameter 4 127"),
+                    (True, "parameter 0 99999999999999999999999999"),
+                ):
+                    with self.subTest(profile=profile, command=command):
+                        self.assertEqual(take(profile, active, command, refused=True), held if active else idle)
 
 
 if __name__ == "__main__":

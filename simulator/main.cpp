@@ -65,6 +65,17 @@ const char* origin(fm1::ValueOrigin value) {
   }
   return "unknown";
 }
+// Validate complete unsigned decimal tokens before dispatching a musical event.
+bool boundedDecimal(const std::string& token,unsigned maximum,unsigned& value) {
+  if(token.empty())return false;
+  value=0;
+  for(char digit:token) {
+    if(digit<'0'||digit>'9')return false;
+    value=value*10u+static_cast<unsigned>(digit-'0');
+    if(value>maximum)return false;
+  }
+  return true;
+}
 class Simulator {
  public:
   Simulator():ui_(dispatch,this){controller_.setNativeAvailable(true);}
@@ -147,14 +158,20 @@ class Simulator {
         }
         ui_.cancelTouch();controller_.dispatch({fm1::ActionType::SelectPreset,static_cast<int16_t>(value)});
       }else if(name=="parameter") {
+        std::string indexToken,valueToken,extra;
         unsigned index=0,value=0;
-        if(!(stream>>index>>value)||index>3||value>127)throw std::runtime_error("parameter needs visible index 0..3 and value 0..127");
+        if(!(stream>>indexToken>>valueToken)||(stream>>extra)||
+           !boundedDecimal(indexToken,3,index)||!boundedDecimal(valueToken,127,value))
+          throw std::runtime_error("parameter needs visible index 0..3 and value 0..127");
         controller_.dispatch({fm1::ActionType::SetControl,static_cast<int16_t>(index),static_cast<int16_t>(value)});
       }else if(name=="bank") {
         controller_.dispatch({fm1::ActionType::NextControlBank});
       }else if(name=="note") {
+        std::string pitchToken,velocityToken,extra;
         unsigned pitch=0,velocity=0;
-        if(!(stream>>pitch>>velocity)||pitch>127||velocity>127)throw std::runtime_error("note needs pitch/velocity 0..127");
+        if(!(stream>>pitchToken>>velocityToken)||(stream>>extra)||
+           !boundedDecimal(pitchToken,127,pitch)||!boundedDecimal(velocityToken,127,velocity))
+          throw std::runtime_error("note needs pitch/velocity 0..127");
         if(velocity)controller_.dispatch({fm1::ActionType::NoteOn,static_cast<int16_t>(pitch),static_cast<int16_t>(velocity)});
         else controller_.dispatch({fm1::ActionType::NoteOff});
       }else if(name=="sequence") {
