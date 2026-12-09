@@ -72,11 +72,22 @@ class Process:
         self.p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                 stderr=log,text=True,bufsize=1)
         self.lines=queue.Queue(maxsize=256)
+        self.stopping=threading.Event()
+        def enqueue(line):
+            while not self.stopping.is_set():
+                try:
+                    self.lines.put(line,timeout=.05)
+                    return True
+                except queue.Full:
+                    pass
+            return False
         def read():
             for line in self.p.stdout:
-                self.lines.put(line.rstrip("\n"))
-            self.lines.put(None)
-        threading.Thread(target=read,daemon=True).start()
+                if not enqueue(line.rstrip("\n")):
+                    return
+            enqueue(None)
+        self.reader=threading.Thread(target=read,daemon=True)
+        self.reader.start()
     def send(self,line):
         self.p.stdin.write(line+"\n")
         self.p.stdin.flush()
@@ -88,9 +99,14 @@ class Process:
                 return line[len(prefix):]
         raise RuntimeError("excess unrelated child output")
     def close(self):
+        self.stopping.set()
         if self.p.poll() is None:
             self.p.kill()
         self.p.wait(timeout=10)
+        self.p.stdin.close()
+        self.reader.join(timeout=10)
+        require(not self.reader.is_alive(),"child response reader did not stop")
+        self.p.stdout.close()
 
 class Endpoint:
     connected=True
