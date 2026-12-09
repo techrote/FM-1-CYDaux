@@ -76,6 +76,16 @@ bool boundedDecimal(const std::string& token,unsigned maximum,unsigned& value) {
   }
   return true;
 }
+// Touch drags may leave the panel, but each coordinate must be one complete token.
+bool boundedCoordinate(const std::string& token,int& value) {
+  if(token.empty())return false;
+  const bool negative=token[0]=='-';
+  const bool signedToken=negative||token[0]=='+';
+  unsigned magnitude=0;
+  if(!boundedDecimal(token.substr(signedToken?1:0),4096,magnitude))return false;
+  value=negative?-static_cast<int>(magnitude):static_cast<int>(magnitude);
+  return true;
+}
 class Simulator {
  public:
   Simulator():ui_(dispatch,this){controller_.setNativeAvailable(true);}
@@ -103,7 +113,9 @@ class Simulator {
         throw std::runtime_error("Leave native editor before using another profile");
       }else if(name=="down"||name=="move"||name=="up"||name=="tap") {
         int x,y;
-        if(!(stream>>x>>y)||x< -4096||x>4096||y< -4096||y>4096)
+        std::string xToken,yToken,extra;
+        if(!(stream>>xToken>>yToken)||(stream>>extra)||
+           !boundedCoordinate(xToken,x)||!boundedCoordinate(yToken,y))
           throw std::runtime_error("touch needs bounded x and y");
         if(chronoMode_) {
           if(name=="tap"){chronoTouch(fm1::TouchPhase::Down,x,y);chronoTouch(fm1::TouchPhase::Up,x,y);}
