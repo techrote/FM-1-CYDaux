@@ -122,8 +122,10 @@ class Simulator {
       }else if(name=="cancel") {
         ui_.cancelTouch();chronoPanel_.cancel();ecoPanel_.cancel();
       }else if(name=="tick") {
-        uint32_t elapsed=0;
-        if(!(stream>>elapsed)||elapsed>60000)throw std::runtime_error("tick needs 0..60000 ms");
+        std::string token,extra;
+        unsigned elapsed=0;
+        if(!(stream>>token)||(stream>>extra)||!boundedDecimal(token,60000,elapsed))
+          throw std::runtime_error("tick needs 0..60000 ms");
         if(!sampleClock_){now_+=elapsed;controller_.tick(now_);}
       }else if(name=="profile") {
         std::string id;stream>>id;const int index=fm1::profileIndex(id.c_str());
