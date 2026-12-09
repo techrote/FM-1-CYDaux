@@ -191,8 +191,9 @@ class Simulator {
       }else if(name=="sequence") {
         controller_.dispatch({fm1::ActionType::ToggleSequence});
       }else if(name=="audio-clock") {
-        std::string mode;stream>>mode;
-        if(mode!="on"&&mode!="off")throw std::runtime_error("audio-clock expects on or off");
+        std::string mode,extra;
+        if(!(stream>>mode)||(stream>>extra)||(mode!="on"&&mode!="off"))
+          throw std::runtime_error("audio-clock expects on or off");
         const bool starting=mode=="on"&&!sampleClock_;
         if(starting&&nativeConnected_&&!chronoMode_&&!ecoMode_){
           settle();
@@ -204,8 +205,8 @@ class Simulator {
         sampleClock_=mode=="on";
         if(!sampleClock_){if(chronoMode_||ecoMode_)stopChrono();else{ui_.cancelTouch();controller_.dispatch({fm1::ActionType::Panic});}}
       }else if(name=="audio") {
-        unsigned count=0;std::string path;
-        if(!(stream>>count)||count<1||count>fm1::VirtualInstrument::kMaximumFrames)
+        unsigned count=0;std::string token,path;
+        if(!(stream>>token)||!boundedDecimal(token,fm1::VirtualInstrument::kMaximumFrames,count)||count<1)
           throw std::runtime_error("audio needs 1..4096 frames");
         std::getline(stream>>std::ws,path);
         if(path.empty())throw std::runtime_error("audio requires a PCM filename");
