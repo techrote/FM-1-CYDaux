@@ -38,6 +38,7 @@ class Framebuffer final:public fm1::Canvas {
                          static_cast<char>((b<<3u)|(b>>2u))};
       out.write(rgb,3);
     }
+    out.close(); // Report final buffered write failures before acknowledging the frame.
     if(!out)throw std::runtime_error("cannot write frame");
   }
  private:
