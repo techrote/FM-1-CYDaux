@@ -94,6 +94,14 @@ class Simulator {
     std::istringstream stream(input);std::string name;stream>>name;
     if(name.empty()||name[0]=='#')return true;
     try {
+      // Keep emergency retirement commands permissive; validate non-emergency controls.
+      if(name=="profile"||name=="page"||name=="transport"||name=="echo"||name=="bank"||name=="sequence") {
+        std::istringstream arguments(input);std::string command,token,extra;
+        arguments>>command;
+        const bool unary=name!="bank"&&name!="sequence";
+        if((unary&&!(arguments>>token))||(arguments>>extra))
+          throw std::runtime_error("invalid control command arguments");
+      }
       if(name=="quit"){std::cout<<"{\"ok\":true,\"quit\":true}"<<std::endl;return false;}
       if(name=="chrono"||name=="eco") {
         std::string mode,extra;stream>>mode;
