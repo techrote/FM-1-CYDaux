@@ -196,12 +196,15 @@ class SimulatorRoute:
                     self.server.close()
             finally:
                 try:
-                    for child in (self.client, self.target):
-                        if child is not None:
-                            child.close()
+                    with ExitStack() as children:
+                        for child in (self.target, self.client):
+                            if child is not None:
+                                children.callback(child.close)
                 finally:
-                    (self.out / "command-trace.json").write_text(json.dumps(self.trace, indent=2) + "\n")
-                    self.stack.close()
+                    try:
+                        (self.out / "command-trace.json").write_text(json.dumps(self.trace, indent=2) + "\n")
+                    finally:
+                        self.stack.close()
 
 
 def bounded_decimal(token, maximum):
