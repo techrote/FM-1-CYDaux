@@ -28,7 +28,7 @@ def blocks(log):
             current = []
     require(len(result) == len(COMMANDS), 'one status per explicit command')
     require(any(x.startswith('END virtual console;') for x in current), 'clean console completion')
-    require(not any(WIRE.fullmatch(x) or x.startswith('RECEIPT ') for x in current), 'no trailing mutation')
+    require(not any(x.startswith(('TX ', 'RX ', 'RECEIPT ')) for x in current), 'no trailing mutation')
     return result
 
 def wire(block, direction):
@@ -64,19 +64,32 @@ def verify(log, out):
     require('LOCAL PLAY' in b[0], 'standalone PLAY')
     verify_discovery(b[1], 1)
     require('RECEIPT rain generation=1 ticket=1 APPLIED acknowledged' in b[2], 'initial applied intervention')
-    require(any(x.startswith('WITNESS actual virtual cable reset ') for x in b[4]), 'actual reset marker')
+    reset = [(i, re.fullmatch(r'WITNESS actual virtual cable reset ms=(\d+)', x))
+             for i, x in enumerate(b[4]) if x.startswith('WITNESS actual virtual cable reset ')]
+    require(len(reset) == 1 and reset[0][1] and 10 <= int(reset[0][1][1]) < 1000,
+            'one bounded virtual reset marker')
+    lines = [(i, WIRE.fullmatch(x)) for i, x in enumerate(b[4]) if x.startswith(('TX ', 'RX '))]
+    require(len(lines) == 2 and all(m for _, m in lines), 'exact retired wire pair')
+    (ti, tm), (ri, rm) = lines
+    require(tm[1] == 'TX' and rm[1] == 'RX' and reset[0][0] < ti < ri,
+            'reset before retired request/reply')
     tx, rx = wire(b[4], 'TX'), wire(b[4], 'RX')
-    require(len(tx) == len(rx) == 1, 'one retired request and one actual reply')
     require(len(tx[0]) == 27 and len(rx[0]) == 16, 'expected request/error envelope')
     for frame in (tx[0], rx[0]):
         require(frame[:6] == bytes.fromhex('f0 7d 43 59 01 00') and frame[-1] == 0xf7
                 and len(frame) == 15 + frame[13] and all(v < 128 for v in frame[1:-1]), 'valid CY1 envelope')
     require(tx[0][6] == 5 and rx[0][6] == 9 and rx[0][14] == 3
             and tx[0][7:13] == rx[0][7:13], 'correlated target session rejection')
-    require('LINK disconnected' in b[4] and b[4][-1].startswith('STATUS disconnected'), 'retired console session')
+    # Actual smoke hook: generation 1/session 81, second ticket, DRY takeover.
+    # Sequence is not fixed: successful RAIN may have required polling.
+    require(tx[0][7:11] == bytes((81, 0, 0, 0)) and any(tx[0][11:13])
+            and tx[0][14:26] == bytes((2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 127, 1)),
+            'retired request is the intended DRY takeover in original session')
+    require(b[4].count('LINK disconnected') == 1 and ri < b[4].index('LINK disconnected')
+            and b[4][-1].startswith('STATUS disconnected'), 'retired console session')
     require(any(x.startswith('REFUSED intervention outcome unknown: correlated session retirement; no replay') for x in b[4]), 'truthful unknown outcome')
     require(not any(x.startswith('RECEIPT ') for x in b[4]), 'no invented receipt')
-    require('REFUSED disconnected; connect first' in b[5] and not wire(b[5], 'TX') and not wire(b[5], 'RX'), 'no disconnected replay')
+    require('REFUSED disconnected; connect first' in b[5] and not any(x.startswith(('TX ', 'RX ', 'RECEIPT ')) for x in b[5]), 'no disconnected replay')
     verify_discovery(b[6], 2)
     require(not any(x.startswith('RECEIPT ') for x in b[6])
             and not any(len(frame) > 6 and frame[6] == 5 for frame in wire(b[6], 'TX')),

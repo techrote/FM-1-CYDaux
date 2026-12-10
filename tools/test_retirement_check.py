@@ -7,7 +7,7 @@ from ecophon_tcp_retirement_check import verify, COMMANDS
 
 READY='STATUS ready=true (historical receipt)'
 DOWN='STATUS disconnected; no live telemetry'
-TX='TX ms=1400 bytes=[f0, 7d, 43, 59, 01, 00, 05, 51, 00, 00, 00, 02, 00, 0c, 02, 00, 00, 00, 00, 01, 00, 00, 00, 01, 00, 00, f7]'
+TX='TX ms=1400 bytes=[f0, 7d, 43, 59, 01, 00, 05, 51, 00, 00, 00, 02, 00, 0c, 02, 00, 00, 00, 00, 01, 00, 00, 00, 00, 7f, 01, f7]'
 RX='RX ms=1401 bytes=[f0, 7d, 43, 59, 01, 00, 09, 51, 00, 00, 00, 02, 00, 01, 03, f7]'
 BLOCKS=[['LOCAL PLAY',DOWN],['LINK ready generation=1',READY],['RECEIPT rain generation=1 ticket=1 APPLIED acknowledged',READY],['CAPTURE take-001.wav values=8704 nonzero=8704',READY],['WITNESS actual virtual cable reset ms=10',TX,RX,'LINK disconnected','REFUSED intervention outcome unknown: correlated session retirement; no replay; connect explicitly',DOWN],['REFUSED disconnected; connect first',DOWN],['LINK ready generation=2',READY],['RECEIPT dry generation=2 ticket=1 APPLIED acknowledged',READY],['CAPTURE take-002.wav values=8704 nonzero=8704',READY],['LOCAL HOME',DOWN],['CAPTURE take-003.wav values=8704 nonzero=0',DOWN]]
 # Canonical first-frame Discover/Identity pair from the scoped CY1 codec.
@@ -56,6 +56,33 @@ class TestVerifier(unittest.TestCase):
                     changed=BASE.replace(pair+'\n'+ready, replacement+'\n'+ready if label!='ready before wire' else replacement,1)
                     self.assertNotEqual(changed,BASE)
                     with self.assertRaises(AssertionError): verify(changed,self.out)
+    def test_retired_request_identity_and_order(self):
+        pair=TX+'\n'+RX
+        reset='WITNESS actual virtual cable reset ms=10'
+        cases={
+            'other session': BASE.replace(pair, pair.replace('51, 00, 00, 00,','52, 00, 00, 00,')),
+            'zero sequence': BASE.replace(pair, pair.replace('51, 00, 00, 00, 02, 00','51, 00, 00, 00, 00, 00')),
+            'wrong ticket': BASE.replace(TX, TX.replace('0c, 02,','0c, 01,')),
+            'wrong intent': BASE.replace(TX, TX.replace('00, 01, 00, 00, 00, 00, 7f, 01','00, 00, 00, 00, 00, 00, 7f, 01')),
+            'wrong pressure': BASE.replace(TX, TX.replace('7f, 01, f7','7e, 01, f7')),
+            'wrong sharing': BASE.replace(TX, TX.replace('00, 00, 7f, 01, f7','01, 00, 7f, 01, f7')),
+            'reversed': BASE.replace(pair, RX+'\n'+TX),
+            'reset after reply': BASE.replace(reset+'\n'+pair, pair+'\n'+reset),
+            'duplicated reset': BASE.replace(reset, reset+'\n'+reset),
+            'invalid duration': BASE.replace(reset, reset.replace('10','1000')),
+            'non-numeric duration': BASE.replace(reset, reset.replace('10','oops')),
+            'malformed extra wire': BASE.replace(pair, pair+'\nTX malformed'),
+            'early disconnect': BASE.replace(pair+'\nLINK disconnected','LINK disconnected\n'+pair),
+            'disconnected malformed wire': BASE.replace('REFUSED disconnected; connect first','TX malformed\nREFUSED disconnected; connect first'),
+            'disconnected receipt': BASE.replace('REFUSED disconnected; connect first','RECEIPT dry generation=1 ticket=2 APPLIED acknowledged\nREFUSED disconnected; connect first'),
+            'trailing malformed wire': BASE+'RX malformed\n',
+        }
+        for label, changed in cases.items():
+            with self.subTest(case=label):
+                self.assertNotEqual(changed,BASE)
+                with self.assertRaises(AssertionError): verify(changed,self.out)
+        # Sequence may vary with earlier BUSY/poll traffic; do not overfit 2.
+        verify(BASE.replace(pair, pair.replace('51, 00, 00, 00, 02, 00','51, 00, 00, 00, 09, 00')), self.out)
     def test_unchanged_is_not_fresh_apply(self):
         with self.assertRaises(AssertionError): verify(BASE.replace('dry generation=2 ticket=1 APPLIED','dry generation=2 ticket=1 UNCHANGED'),self.out)
     def test_no_automatic_replay_on_reconnect(self):
