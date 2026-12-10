@@ -19,11 +19,11 @@ import webbrowser
 COMMANDS = ('play', 'home', 'connect', 'disconnect', 'dry', 'rain', 'capture 100', 'capture 500', 'capture 1000')
 CAPTURE = re.compile(r'CAPTURE (take-\d{3}\.wav) values=(\d+) nonzero=(\d+)')
 
-RECEIPT = re.compile(r'RECEIPT (rain|dry) generation=(\d+) ticket=(\d+) (APPLIED|UNCHANGED) acknowledged')
+RECEIPT = re.compile(r'RECEIPT (rain|dry) generation=([0-9]{1,10}) ticket=([0-9]{1,10}) (APPLIED|UNCHANGED) acknowledged')
 READY = re.compile(r'LINK ready generation=([0-9]{1,10})')
-ACK_STATUS = re.compile(r'STATUS ready=true idle=true last_ack=true ticket=([0-9]+) outcome=([0-9]+) \(historical receipt; not live telemetry\)')
+ACK_STATUS = re.compile(r'STATUS ready=true idle=true last_ack=true ticket=([0-9]{1,10}) outcome=([0-9]{1,10}) \(historical receipt; not live telemetry\)')
 
-TERMINAL_STATUS = re.compile(r'STATUS ready=(?:true|false) idle=(?:true|false) last_ack=(?:true|false) ticket=[0-9]+ outcome=[0-9]+ \(historical receipt; not live telemetry\)')
+TERMINAL_STATUS = re.compile(r'STATUS ready=(?:true|false) idle=(?:true|false) last_ack=(?:true|false) ticket=[0-9]{1,10} outcome=[0-9]{1,10} \(historical receipt; not live telemetry\)')
 
 class Desktop:
     def __init__(self, root, argv, takes):
@@ -281,6 +281,8 @@ class Desktop:
                 if a['phase'] == 'capture':
                     self.generation = None
                     self.receipt.set('No correlated intervention receipt')
+        elif line.startswith('RECEIPT '):
+            self.fail_command('Malformed intervention receipt; outcome unknown; no replay; restart explicitly')
         elif line.startswith('STATUS '):
             if (self.pending and line != 'STATUS disconnected; no live telemetry'
                     and not TERMINAL_STATUS.fullmatch(line)):
