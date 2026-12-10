@@ -25,6 +25,8 @@ ACK_STATUS = re.compile(r'STATUS ready=true idle=true last_ack=true ticket=([0-9
 
 TERMINAL_STATUS = re.compile(r'STATUS ready=(?:true|false) idle=(?:true|false) last_ack=(?:true|false) ticket=[0-9]{1,10} outcome=[0-9]{1,10} \(historical receipt; not live telemetry\)')
 
+READER_FAILURE = object()
+
 class Desktop:
     def __init__(self, root, argv, takes):
         self.root, self.takes = root, Path(takes)
@@ -75,8 +77,13 @@ class Desktop:
         self.poll()
 
     def read(self):
-        for line in self.p.stdout:
-            self.events.put(line.rstrip())
+        try:
+            for line in self.p.stdout:
+                self.events.put(line.rstrip())
+        except (OSError, ValueError):
+            # Notify the UI thread; never update Tk or retire from this reader.
+            self.events.put(READER_FAILURE)
+            return
         self.events.put(None)
 
     def send(self, cmd):
@@ -210,6 +217,10 @@ class Desktop:
         except ProcessLookupError: pass
 
     def consume(self, line):
+        if line is READER_FAILURE:
+            if not self.failed and not self.closed and self.closing is None:
+                self.fail_command('Console read failed; outcome unknown; no replay; restart explicitly')
+            line = None
         if line is None:
             self.closed = True
             self.connect_pending = False
