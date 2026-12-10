@@ -25,6 +25,7 @@ class ReaderFailure(unittest.TestCase):
         d = Desktop.__new__(Desktop)
         tcl = tk.Tcl()
         d.events = queue.Queue(maxsize=256)
+        d.reader_stop = threading.Event()
         d.ready = d.closed = d.failed = d.connected = d.pending = False
         d.closing = None
         d.connect_pending = False

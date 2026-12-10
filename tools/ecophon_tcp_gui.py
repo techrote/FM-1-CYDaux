@@ -31,6 +31,7 @@ class Desktop:
     def __init__(self, root, argv, takes):
         self.root, self.takes = root, Path(takes)
         self.events = queue.Queue(maxsize=256)
+        self.reader_stop = threading.Event()
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
         self.ready = self.connected = self.pending = self.closed = False
@@ -73,18 +74,31 @@ class Desktop:
         ttk.Button(f, text='Open selected WAV', command=self.open_take).pack(anchor='w')
         ttk.Label(f, text=str(takes), wraplength=690).pack(anchor='w')
         root.protocol('WM_DELETE_WINDOW', self.close)
-        threading.Thread(target=self.read, daemon=True).start()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
         self.poll()
+
+    def enqueue(self, event):
+        # Keep ordered backpressure while the UI is alive; teardown may abandon
+        # unread records once no consumer remains.
+        while not self.reader_stop.is_set():
+            try:
+                self.events.put(event, timeout=.05)
+                return True
+            except queue.Full:
+                pass
+        return False
 
     def read(self):
         try:
             for line in self.p.stdout:
-                self.events.put(line.rstrip())
+                if not self.enqueue(line.rstrip()):
+                    return
         except (OSError, ValueError):
             # Notify the UI thread; never update Tk or retire from this reader.
-            self.events.put(READER_FAILURE)
+            self.enqueue(READER_FAILURE)
             return
-        self.events.put(None)
+        self.enqueue(None)
 
     def send(self, cmd):
         if cmd not in COMMANDS or not self.ready or self.pending or self.closed or self.closing or not self.remaining:
@@ -448,10 +462,12 @@ def main():
         if args.smoke: smoke(root, desktop)
         else: root.mainloop()
     finally:
+        desktop.reader_stop.set()
         if desktop.p.poll() is None:
             try: os.killpg(desktop.p.pid, signal.SIGKILL)
             except ProcessLookupError: pass
             desktop.p.wait(timeout=5)
+        desktop.reader.join(timeout=1)
         desktop.p.stdout.close()
 
 if __name__ == '__main__': main()
