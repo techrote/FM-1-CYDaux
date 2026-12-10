@@ -40,6 +40,8 @@ def desktop(takes):
     d.remaining = 120
     d.files = {}
     d.generation, d.last_ticket = 1, 0
+    d.generation_highwater = 1
+    d.connect_pending = False
     for key in ('receipt', 'status', 'notice', 'retirement'):
         setattr(d, key, tk.StringVar(master=root))
     d.listbox = tk.Listbox(root)

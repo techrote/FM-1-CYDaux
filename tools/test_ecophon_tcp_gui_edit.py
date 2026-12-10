@@ -35,6 +35,8 @@ def desktop():
     d.capture_request = d.edit_request = d.audition = None
     d.remaining = 120
     d.generation, d.last_ticket = 1, 0
+    d.generation_highwater = 1
+    d.connect_pending = False
     for key in ('receipt', 'status', 'notice', 'retirement'):
         setattr(d, key, tk.StringVar(master=root))
     # The manual scope cannot invoke capture or compound completion.
