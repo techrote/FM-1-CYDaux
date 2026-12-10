@@ -20,7 +20,7 @@ COMMANDS = ('play', 'home', 'connect', 'disconnect', 'dry', 'rain', 'capture 100
 CAPTURE = re.compile(r'CAPTURE (take-\d{3}\.wav) values=(\d+) nonzero=(\d+)')
 
 RECEIPT = re.compile(r'RECEIPT (rain|dry) generation=(\d+) ticket=(\d+) (APPLIED|UNCHANGED) acknowledged')
-READY = re.compile(r'LINK ready generation=(\d+)')
+READY = re.compile(r'LINK ready generation=([0-9]{1,10})')
 ACK_STATUS = re.compile(r'STATUS ready=true idle=true last_ack=true ticket=([0-9]+) outcome=([0-9]+) \(historical receipt; not live telemetry\)')
 
 TERMINAL_STATUS = re.compile(r'STATUS ready=(?:true|false) idle=(?:true|false) last_ack=(?:true|false) ticket=[0-9]+ outcome=[0-9]+ \(historical receipt; not live telemetry\)')
@@ -41,6 +41,8 @@ class Desktop:
         self.remaining = 120
         self.files = {}
         self.generation, self.last_ticket = None, 0
+        self.generation_highwater = 0
+        self.connect_pending = False
         self.audition = None
         self.receipt = tk.StringVar(value='No acknowledged receipt')
         self.status = tk.StringVar(value='Starting virtual target')
@@ -83,6 +85,7 @@ class Desktop:
         if cmd in ('rain', 'dry') and (not self.connected or self.generation is None):
             return False
         self.pending = True
+        self.connect_pending = cmd == 'connect' and not self.connected
         self.edit_request = (dict(gesture=cmd, generation=self.generation,
                                   ticket=self.last_ticket+1, ack=None, invalid=False)
                              if cmd in ('rain', 'dry') and self.audition is None else None)
@@ -192,6 +195,7 @@ class Desktop:
         # A sent command cannot be undone. Retire this local evaluator rather
         # than accept late records or replay a possibly applied intervention.
         self.failed = True
+        self.connect_pending = False
         self.capture_request = None
         self.edit_request = None
         self.audition = None
@@ -208,6 +212,7 @@ class Desktop:
     def consume(self, line):
         if line is None:
             self.closed = True
+            self.connect_pending = False
             self.capture_request = None
             self.edit_request = None
             self.audition = None
@@ -224,13 +229,26 @@ class Desktop:
         elif line.startswith('COMMANDS '):
             self.ready = True
             self.status.set('Ready; connect explicitly')
-        elif (m := READY.fullmatch(line)):
-            self.generation, self.last_ticket = int(m[1]), 0
-            if self.audition is not None: self.audition['invalid'] = True
-            if self.edit_request is not None: self.edit_request['invalid'] = True
+        elif line.startswith('LINK ready'):
+            m = READY.fullmatch(line)
+            generation = int(m[1]) if m else 0
+            authorized = (self.pending and self.connect_pending and self.closing is None
+                          and self.generation_highwater < generation <= 0xffffffff)
+            self.connect_pending = False  # one readiness record per explicit connect
+            if not authorized:
+                self.generation = None
+                if self.audition is not None: self.audition['invalid'] = True
+                if self.edit_request is not None: self.edit_request['invalid'] = True
+                if self.capture_request is not None: self.capture_request['invalid'] = True
+                self.receipt.set('No correlated connection generation')
+                self.notice.set('Unexpected connection readiness; disconnect and reconnect explicitly')
+                return
+            self.generation_highwater = generation
+            self.generation, self.last_ticket = generation, 0
             self.connected = True
             self.receipt.set('No acknowledged receipt in this generation')
         elif line.startswith(('LINK disconnected', 'LINK idle retirement')):
+            self.connect_pending = False
             self.generation = None
             if self.audition is not None: self.audition['invalid'] = True
             if self.edit_request is not None: self.edit_request['invalid'] = True
@@ -273,12 +291,14 @@ class Desktop:
                 self.generation = None
                 self.receipt.set('No acknowledged receipt')
             self.pending = False
+            self.connect_pending = False
             self.command_deadline = None
             self.status.set(line)
             self.finish_edit(line)
             self.finish_capture(line)
             self.finish_audition(line)
         elif line.startswith('REFUSED '):
+            self.connect_pending = False
             if self.edit_request is not None: self.edit_request['invalid'] = True
             if self.capture_request is not None: self.capture_request['invalid'] = True
             if self.audition is not None: self.audition['invalid'] = True
@@ -324,6 +344,7 @@ class Desktop:
         if self.closing is not None:
             return
         self.closing = time.monotonic()
+        self.connect_pending = False
         self.capture_request = None
         self.edit_request = None
         self.audition = None
