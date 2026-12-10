@@ -61,6 +61,15 @@ def verify_discovery(block, generation):
 
 def verify(log, out):
     b = blocks(log)
+    # Only explicit successful interventions may issue an application receipt.
+    # Captures and local controls must not conceal a stale/duplicate receipt.
+    expected_receipts = {
+        2: ['RECEIPT rain generation=1 ticket=1 APPLIED acknowledged'],
+        7: ['RECEIPT dry generation=2 ticket=1 APPLIED acknowledged'],
+    }
+    for index, block in enumerate(b):
+        require([line for line in block if line.startswith('RECEIPT ')]
+                == expected_receipts.get(index, []), 'receipt ownership for '+COMMANDS[index])
     require('LOCAL PLAY' in b[0], 'standalone PLAY')
     verify_discovery(b[1], 1)
     require('RECEIPT rain generation=1 ticket=1 APPLIED acknowledged' in b[2], 'initial applied intervention')

@@ -83,6 +83,18 @@ class TestVerifier(unittest.TestCase):
                 with self.assertRaises(AssertionError): verify(changed,self.out)
         # Sequence may vary with earlier BUSY/poll traffic; do not overfit 2.
         verify(BASE.replace(pair, pair.replace('51, 00, 00, 00, 02, 00','51, 00, 00, 00, 09, 00')), self.out)
+    def test_receipt_ownership(self):
+        # Every receipt belongs to the explicit intervention that produced it.
+        receipts = (BLOCKS[2][0], BLOCKS[7][0],
+                    'RECEIPT dry generation=1 ticket=2 APPLIED acknowledged')
+        for index in range(len(BLOCKS)):
+            for receipt in receipts:
+                with self.subTest(command=COMMANDS[index], index=index, receipt=receipt):
+                    changed = [block[:] for block in BLOCKS]
+                    changed[index].insert(-1, receipt)
+                    log = '\n'.join(x for block in changed for x in block)+'\nEND virtual console; BUSY count=0\n'
+                    with self.assertRaises(AssertionError): verify(log,self.out)
+
     def test_unchanged_is_not_fresh_apply(self):
         with self.assertRaises(AssertionError): verify(BASE.replace('dry generation=2 ticket=1 APPLIED','dry generation=2 ticket=1 UNCHANGED'),self.out)
     def test_no_automatic_replay_on_reconnect(self):
