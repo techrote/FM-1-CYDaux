@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Focused companion integration; QA143/PLATFORM100 eligible frozen #158 build recipe.
+# Focused companion qualification only (HOLD): QA299 exact combined Ecophon target; no production adoption.
 set -euo pipefail
 MODE="${1:-ci}"
 OWNER_TAKES="${2:-}"
