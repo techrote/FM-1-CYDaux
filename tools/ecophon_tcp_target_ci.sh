@@ -6,9 +6,9 @@ OWNER_TAKES="${2:-}"
 case "$MODE" in ci|--interactive) ;; *) echo "usage: $0 [--interactive [takes-directory]]" >&2; exit 2;; esac
 export LC_ALL=C
 CYD_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET=4a3586a805dd0486046ea79458a5de2bae781d24
-TARGET_TREE=92c490c4dcf348e5618a2e3d3d0770742ac3e37a
-TARGET_XIP_SHA=72073996b72a42218c4a169a45b1abfb0f14c8b20648e114af003108f7c5b981
+TARGET=9cc1dd33cc51dd639fd041141362677cdc9dddf9
+TARGET_TREE=beff9bbb4af068b8f140fb8159855124517ea9e8
+TARGET_XIP_SHA=5f7d8bfa7ab19b5091701242506ccd415ec5ab82c9a972d88339757db7f5e4b7
 DINGHY=92f17b28f2d05f2f78fd1b160b58475d518902c8
 EMU=736aded65c8e2e9d652cf595fca248734483a877
 TC_SHA=cb896562418a2be93edb9bac26af4bc81a106a32974002a78e6b9fc203c93990
@@ -106,6 +106,7 @@ git -C "$TMP/dinghy" archive "$DINGHY" | tar -x -C "$TMP/source"
 python3 "$HERE/prepare_platform.py" "$TMP/source"
 python3 "$HERE/prepare_config_epoch.py" "$TMP/source"
 python3 "$HERE/prepare_ota_epoch.py" "$TMP/source"
+python3 "$HERE/prepare_ecophon_rx_epoch.py" "$TMP/source"
 cp "$PLATFORM/ecophon_app.c" "$TMP/source/firmware/src/dinghy.c"
 cd "$TMP/source"
 "$TC/clang" -target pi32v2 -mcpu=ac791n -Os -ffunction-sections -fno-builtin -Wall -Wno-unused-function \
